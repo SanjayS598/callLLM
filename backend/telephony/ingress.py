@@ -1,7 +1,7 @@
 """The only process exposed to the internet.
 
-It accepts five Twilio routes, checks the request signature, and relays to the private server. It has
-no database, no OpenAI key, and no management routes.
+It accepts five Twilio routes, checks the request signature, and relays to the private server. It
+reads two files, and has no database, no OpenAI key, and no management routes.
 """
 
 from __future__ import annotations
@@ -17,8 +17,6 @@ import websockets
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 
 from backend.config import Settings
-from backend.runtime import Secrets
-from backend.security.auth import load_or_create_token
 from backend.telephony.signature import valid
 
 log = logging.getLogger(__name__)
@@ -28,8 +26,18 @@ WEBHOOKS = {"voice": "voice", "voice-status": "voice-status", "sms": "sms", "sms
 
 def create_ingress(settings: Settings | None = None, client: httpx.AsyncClient | None = None) -> FastAPI:
     settings = settings or Settings()
-    secrets = Secrets(settings.secrets_path)
-    auth = {"Authorization": f"Bearer {load_or_create_token(settings.internal_token_path)}"}
+    files = settings.ingress_files
+
+    def read(name: str) -> str:
+        # Read each time, so a changed credential or a server started later is picked up.
+        try:
+            return (files / name).read_text().strip()
+        except OSError:
+            return ""
+
+    def internal_auth() -> dict[str, str]:
+        return {"Authorization": f"Bearer {read('internal_token')}"}
+
     http = client or httpx.AsyncClient(base_url=settings.internal_url, timeout=12)
 
     @asynccontextmanager
@@ -40,7 +48,7 @@ def create_ingress(settings: Settings | None = None, client: httpx.AsyncClient |
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
     async def public_url() -> str:
-        r = await http.get("/internal/public-url", headers=auth)
+        r = await http.get("/internal/public-url", headers=internal_auth())
         r.raise_for_status()
         return r.json()["url"]
 
@@ -53,7 +61,7 @@ def create_ingress(settings: Settings | None = None, client: httpx.AsyncClient |
             body += chunk
             if len(body) > MAX_BODY:
                 return Response(status_code=413)
-        token = secrets.get("twilio_auth_token")
+        token = read("twilio_auth_token")
         try:
             params = parse_qsl(body.decode(), keep_blank_values=True, max_num_fields=200)
         except ValueError:
@@ -64,7 +72,9 @@ def create_ingress(settings: Settings | None = None, client: httpx.AsyncClient |
                 token, [f"{base}/twilio/{hook}"], params, request.headers.get("x-twilio-signature")
             ):  # fmt: skip
                 return Response(status_code=403)
-            r = await http.post(f"/internal/twilio/{WEBHOOKS[hook]}", json=dict(params), headers=auth)
+            r = await http.post(
+                f"/internal/twilio/{WEBHOOKS[hook]}", json=dict(params), headers=internal_auth()
+            )
             r.raise_for_status()
         except httpx.HTTPError:
             log.exception("The private server did not handle %s", hook)
@@ -73,7 +83,7 @@ def create_ingress(settings: Settings | None = None, client: httpx.AsyncClient |
 
     @app.websocket("/twilio/media")
     async def media(ws: WebSocket) -> None:
-        token = secrets.get("twilio_auth_token")
+        token = read("twilio_auth_token")
         try:
             base = (await public_url()).replace("https://", "wss://", 1)
         except httpx.HTTPError:
@@ -86,7 +96,9 @@ def create_ingress(settings: Settings | None = None, client: httpx.AsyncClient |
         await ws.accept()
         target = settings.internal_url.replace("http", "ws", 1) + "/internal/media"
         try:
-            async with websockets.connect(target, additional_headers=auth, max_size=2**20) as private:
+            async with websockets.connect(
+                target, additional_headers=internal_auth(), max_size=2**20
+            ) as private:
                 await _relay(ws, private)
         except (OSError, websockets.WebSocketException):
             log.exception("Media relay failed")

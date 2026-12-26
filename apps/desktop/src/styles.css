@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@import "@fontsource-variable/archivo";
+
+@theme {
+  --font-sans: "Archivo Variable", system-ui, sans-serif;
+  --color-*: initial;
+  --color-ground: #1a2025;
+  --color-panel: #222a30;
+  --color-raised: #2c363d;
+  --color-line: #37434b;
+  --color-ink: #e3e9ea;
+  --color-dim: #9babb1;
+  /* Amber means "this needs you" and nothing else. */
+  --color-lamp: #f2b84b;
+  --color-run: #6fc3b5;
+  --color-good: #93c47d;
+  --color-bad: #f08c78;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 17px;
+  --text-xl: 22px;
+}
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body { @apply bg-ground text-ink text-base antialiased; font-variant-numeric: tabular-nums; }
+  h1 { @apply text-xl font-semibold; }
+  h2 { @apply text-lg font-semibold; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: 0.45; }
+  :focus-visible { outline: 2px solid var(--color-run); outline-offset: 1px; }
+  ::selection { background: #37635d; }
+}
+
+@layer components {
+  .btn { @apply rounded border border-line bg-raised px-3 py-1 text-sm font-medium whitespace-nowrap; }
+  .btn:hover:not(:disabled) { border-color: var(--color-dim); }
+  .btn-main { @apply border-run bg-run font-semibold; color: #10201d; font-size: 13px; }
+  .btn-bad { @apply text-bad; }
+  .field { @apply w-full rounded border border-line bg-ground px-2 py-1.5 text-sm; }
+  .field::placeholder { color: #75868d; }
+  .log { @apply overflow-auto rounded bg-ground p-3 text-xs leading-relaxed whitespace-pre-wrap; font-family: ui-monospace, Menlo, monospace; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

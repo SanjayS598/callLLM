@@ -1,0 +1,29 @@
+[Unit]
+Description=CallLLM private server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=callllm
+Group=callllm
+SupplementaryGroups=callllm-ingress
+EnvironmentFile=/etc/callllm/callllm.env
+WorkingDirectory=/home/callllm
+ExecStart=/opt/callllm/.venv/bin/callllm serve
+Restart=on-failure
+RestartSec=5
+# Let the server record interrupted tasks before its agents are killed.
+KillMode=mixed
+TimeoutStopSec=40
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+PrivateTmp=true
+MemoryHigh=10G
+TasksMax=2000
+
+[Install]
+WantedBy=multi-user.target

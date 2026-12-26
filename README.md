@@ -5,9 +5,13 @@ and Codex on an always-on Linux machine by phone, SMS, or a desktop app connecte
 
 ## Status
 
-The execution engine, private API, SMS, and Realtime voice are in place and tested against fake Twilio and OpenAI
-servers. They have not yet been used with real Twilio or OpenAI accounts. The desktop app and deployment are still
-to come. See the [design](docs/superpowers/specs/2026-12-25-callllm-design.md).
+Built: the execution engine, private API, SMS, Realtime voice, desktop app, and Linux installer.
+
+Tested with real Claude Code and Codex, and against fake Twilio and OpenAI servers. **Not yet tested** with real
+Twilio or OpenAI accounts, or installed on the target Linux machine.
+
+To install, see [Setup](docs/SETUP.md). For decisions, see the
+[design](docs/superpowers/specs/2026-12-25-callllm-design.md).
 
 ## Development
 
@@ -18,4 +22,5 @@ uv run callllm ingress                    # public Twilio relay, a separate proc
 uv run callllm token                      # API token for clients
 uv run pytest -n 4                        # fake agent, real Git and processes
 uv run pytest -n 3 -m live                # real agent CLIs; uses your subscription quota
+cd apps/desktop && npm ci && npm run dev    # the interface in a browser, at http://localhost:1420
 ```

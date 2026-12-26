@@ -381,6 +381,12 @@ async def test_secrets_are_write_only(comms, settings):
     assert (await comms.put("/api/pin", json={"pin": "111111"})).status_code == 422
 
 
+async def test_ingress_directory_holds_only_what_it_needs(comms, settings):
+    files = {p.name: p.stat().st_mode & 0o777 for p in settings.ingress_files.iterdir()}
+    assert files == {"internal_token": 0o640, "twilio_auth_token": 0o640}
+    assert "sk-test" not in "".join(p.read_text() for p in settings.ingress_files.iterdir())
+
+
 async def test_internal_routes_reject_the_management_token(comms):
     r = await comms.post("/internal/twilio/sms", json={"From": ME, "Body": "x", "MessageSid": "S"})
     assert r.status_code == 401

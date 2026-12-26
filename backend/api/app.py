@@ -17,6 +17,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, NoResultFound
@@ -62,11 +63,13 @@ def create_app(
         if settings.dev_mode:
             adapters["fake"] = FakeAdapter()
     engine = Engine(store, settings, adapters)
-    secrets = Secrets(settings.secrets_path)
+    secrets = Secrets(settings.secrets_path, settings.ingress_files)
     telephony = telephony or (FakeTelephony() if settings.dev_mode else TwilioTelephony(secrets))
     services = Services(settings, store, engine, secrets, PinGuard(store), telephony)
     notifier = Notifier(services)
-    comms = communication_routes(services, notifier, load_or_create_token(settings.internal_token_path))
+    comms = communication_routes(
+        services, notifier, load_or_create_token(settings.internal_token_path, 0o640)
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -79,6 +82,17 @@ def create_app(
         await engine.stop()
 
     app = FastAPI(title="CallLLM", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    # The desktop webview's fixed origins. Requests still need the token, and no cookies are used.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "tauri://localhost",
+            "http://tauri.localhost",
+            *(["http://localhost:1420"] if settings.dev_mode else []),
+        ],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+    )
     app.state.engine, app.state.store = engine, store
     app.state.services, app.state.notifier, app.state.comms = services, notifier, comms
 

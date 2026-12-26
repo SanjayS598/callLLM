@@ -26,11 +26,17 @@ class Settings(BaseSettings):
 
     # The public ingress is a separate process that relays to the private server.
     ingress_port: int = 8788
+    ingress_dir: Path | None = None
     internal_url: str = "http://127.0.0.1:8787"
 
     @property
     def internal_token_path(self) -> Path:
-        return self.data_dir / "internal_token"
+        return self.ingress_files / "internal_token"
+
+    @property
+    def ingress_files(self) -> Path:
+        """All that the public process may read: the relay token and the Twilio signing token."""
+        return self.ingress_dir or self.data_dir / "ingress"
 
     @property
     def secrets_path(self) -> Path:

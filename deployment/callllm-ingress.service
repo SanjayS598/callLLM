@@ -1,0 +1,31 @@
+[Unit]
+Description=CallLLM public Twilio relay
+After=network-online.target callllm.service
+Wants=network-online.target
+
+[Service]
+User=callllm-ingress
+Group=callllm-ingress
+EnvironmentFile=/etc/callllm/callllm.env
+ExecStart=/opt/callllm/.venv/bin/callllm ingress
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=/var/lib/callllm
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryMax=512M
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

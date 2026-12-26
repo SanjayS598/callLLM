@@ -47,7 +47,7 @@ def enqueue(db: Session, task: Task) -> None:
         channels = ["sms"]  # A digest would leave the agent waiting all day.
     detail = _shorten(task.state_reason, 180)
     if state in _NEEDS_USER and (hint := _reply_hint(db, task.id)):
-        detail += f" {hint}"
+        detail = f"{detail.rstrip('.?!') + (detail[-1] if detail[-1:] in ('.', '?', '!') else '.')} {hint}"
     body = f"CallLLM: Task {task.id} ({_shorten(goal.title, 60)}) {_PHRASES[state]}. {detail}".strip()
     for channel in channels:
         db.add(

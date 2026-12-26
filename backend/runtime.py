@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Annotated, Literal
@@ -12,6 +11,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from backend.orchestration.store import Store
+from backend.security.auth import write_private
 
 
 def normalize_number(raw: str) -> str:
@@ -72,8 +72,8 @@ SecretName = Literal["twilio_account_sid", "twilio_auth_token", "openai_api_key"
 class Secrets:
     """A file readable only by this user. Values are written through the API but never returned."""
 
-    def __init__(self, path: Path):
-        self.path = path
+    def __init__(self, path: Path, ingress_dir: Path):
+        self.path, self.ingress_dir = path, ingress_dir
 
     def _read(self) -> dict[str, str]:
         try:
@@ -94,11 +94,10 @@ class Secrets:
             data[name] = value
         else:
             data.pop(name, None)
-        temp = self.path.with_suffix(".tmp")
-        temp.unlink(missing_ok=True)
-        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-            json.dump(data, f)
-        temp.replace(self.path)
+        write_private(self.path, json.dumps(data))
+        if name == "twilio_auth_token":
+            # The ingress needs this one to check signatures. Its directory limits who can read it.
+            write_private(self.ingress_dir / name, value or "", 0o640)
 
 
 def load_config(store: Store) -> RuntimeConfig:
