@@ -6,7 +6,8 @@ Steps marked **You** need your accounts or a decision. Everything else can be sc
 
 CallLLM needs systemd, `apt install git bubblewrap socat`, and [uv](https://docs.astral.sh/uv/) in `/usr/local/bin`.
 
-**WSL only.** Put this in `/etc/wsl.conf`, then run `wsl --shutdown` in Windows:
+**WSL only.** If your distribution already runs other things, give CallLLM its own, which has systemd on already:
+`wsl --install Ubuntu-24.04 --name CallLLM --no-launch`. Otherwise, put this in `/etc/wsl.conf`, then run `wsl --shutdown` in Windows:
 
 ```ini
 [boot]
@@ -46,9 +47,12 @@ Clone your projects into `/home/callllm/projects`. Work moves between machines t
 ## 3. Tailscale
 
 ```sh
-sudo tailscale serve --bg --https=443 8787     # private: your tailnet only
-sudo tailscale funnel --bg --https=8443 8788   # public: the Twilio relay only
+tailscale serve --bg --https=8787 http://127.0.0.1:8787    # private: your tailnet only
+tailscale funnel --bg --https=8443 http://127.0.0.1:8788   # public: the Twilio relay only
 ```
+
+Run `tailscale serve status` first: these commands replace whatever already uses the same port. With WSL, run them in
+Windows. On Linux, add `sudo`.
 
 **Never funnel port 8787.** That is the management server.
 
@@ -62,7 +66,7 @@ cd apps/desktop && npm ci && npm run tauri build
 
 If the repository is in an iCloud-synced folder, set `CARGO_TARGET_DIR` and `UV_PROJECT_ENVIRONMENT` to folders outside it.
 
-Open the app and enter `https://<machine>.<tailnet>.ts.net` and the token printed by:
+Open the app and enter `https://<machine>.<tailnet>.ts.net:8787` and the token printed by:
 
 ```sh
 sudo -u callllm env CALLLLM_DATA_DIR=/var/lib/callllm /opt/callllm/.venv/bin/callllm token
