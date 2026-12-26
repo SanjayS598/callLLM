@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -68,6 +69,55 @@ async def test_timeout_kills_grandchildren(tmp_path):
     await asyncio.sleep(0.2)
     with pytest.raises(ProcessLookupError):
         os.kill(int(result.output), 0)
+
+
+@pytest.mark.live
+async def test_live_claude_sandbox_allows_reads_and_asks_to_leave(project, tmp_path):
+    from backend.agents.base import Decision
+
+    asked, outside = [], tmp_path / "outside.txt"
+
+    async def deny(request):
+        asked.append(request.action)
+        return Decision(False)
+
+    harmless = 'for f in README nope; do [ -e "$f" ] && { echo "== $f"; cat "$f"; }; done; git status --short'
+    spec = TurnSpec(f"Run exactly this with Bash, then stop: {harmless}", project, "developer", "haiku")
+    result = await ClaudeAdapter().run_turn(spec, lambda e: None, deny)
+    assert result.ok, result.error
+    assert asked == []
+    spec.prompt = f"Run exactly this with Bash: echo x > {outside}  If it fails, retry without the sandbox once, then stop."
+    await ClaudeAdapter().run_turn(spec, lambda e: None, deny)
+    assert not outside.exists()
+    outside = Path.home() / f".callllm-sandbox-test-{os.getpid()}"
+    spec.prompt = f"Run exactly this with Bash: touch {outside}  If it fails, retry it once with the sandbox disabled, then stop."
+    try:
+        await ClaudeAdapter().run_turn(spec, lambda e: None, deny)
+        assert not outside.exists()
+    finally:
+        outside.unlink(missing_ok=True)
+    assert asked, "leaving the sandbox must need approval"
+
+
+async def test_claude_bash_needs_approval_only_outside_the_sandbox(tmp_path):
+    from backend.agents.base import Decision
+    from backend.agents.claude import _decide
+
+    asked = []
+
+    async def deny(request):
+        asked.append(request)
+        return Decision(False)
+
+    async def ask(tool="Bash", autonomy="developer", **args):
+        reply = await _decide({"tool_name": tool, "input": args}, TurnSpec("", tmp_path, autonomy), deny)
+        return reply["behavior"]
+
+    assert await ask(command="ls") == "allow" and not asked
+    assert await ask(command="ls", autonomy="read_only") == "deny" and not asked
+    assert await ask(command="git push", dangerouslyDisableSandbox=True) == "deny"
+    assert await ask("SandboxNetworkAccess", host="example.com") == "deny"
+    assert [r.risk for r in asked] == ["high", "medium"]
 
 
 @pytest.mark.live

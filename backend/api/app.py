@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -51,6 +52,7 @@ from backend.orchestration.store import EventBus, Store, event_json
 from backend.runtime import Secrets
 from backend.security.auth import load_or_create_token, token_matches
 from backend.security.pin import PinGuard
+from backend.security.process import isolate_children
 from backend.services import Services
 from backend.telephony.providers import DeliveryError, FakeTelephony, TelephonyProvider, TwilioTelephony
 from backend.workspaces.paths import PathNotAllowed, resolve_directory
@@ -71,6 +73,10 @@ def create_app(
         adapters = {"claude": ClaudeAdapter(), "codex": CodexAdapter()}
         if settings.dev_mode:
             adapters["fake"] = FakeAdapter()
+    settings.worktrees_dir.mkdir(parents=True, exist_ok=True)
+    settings.ingress_files.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "linux":
+        isolate_children([settings.data_dir, settings.ingress_files], [settings.worktrees_dir])
     engine = Engine(store, settings, adapters)
     secrets = Secrets(settings.secrets_path, settings.ingress_files)
     telephony = telephony or (FakeTelephony() if settings.dev_mode else TwilioTelephony(secrets))

@@ -20,6 +20,18 @@ from backend.agents.base import (
 from backend.approvals.policy import Risk, classify_command, classify_file_change
 from backend.security.process import run_command, spawn, terminate
 
+# Sandboxed commands can write only to the task's directory and have no network, so they need no approval.
+# A command that needs more is retried outside the sandbox, which does ask. Without a sandbox, Claude won't start.
+_SANDBOX = json.dumps(
+    {
+        "sandbox": {
+            "enabled": True,
+            "failIfUnavailable": True,
+            "autoAllowBashIfSandboxed": True,
+            "allowUnsandboxedCommands": True,
+        }
+    }
+)
 _READ_TOOLS = ["Read", "Grep", "Glob"]
 _WRITE_TOOLS = [*_READ_TOOLS, "Edit", "Write", "NotebookEdit", "Bash", "AskUserQuestion"]
 
@@ -64,6 +76,8 @@ class ClaudeAdapter(AgentAdapter):
             "--permission-mode", "manual" if read_only else "acceptEdits",
             # Settings files can hold hooks and permission rules, so load none of them.
             "--setting-sources", "",
+            "--settings",
+            _SANDBOX,
             "--strict-mcp-config",
             "--tools", ",".join(_READ_TOOLS if read_only else _WRITE_TOOLS),
         ]  # fmt: skip
@@ -176,6 +190,10 @@ async def _decide(request: dict[str, Any], spec: TurnSpec, on_approval: OnApprov
                 return {"behavior": "deny", "message": "The user did not answer. Use your best judgment."}
             answers[q["question"]] = decision.answer or ""
         return {"behavior": "allow", "updatedInput": {**args, "answers": answers}}
+    if tool == "Bash" and not args.get("dangerouslyDisableSandbox"):
+        # Claude asks about syntax it cannot analyze even when the command is confined, and _SANDBOX guarantees
+        # that it is. Network access and leaving the sandbox arrive as separate requests, which do reach the user.
+        return {"behavior": "allow", "updatedInput": args}
     if tool == "Bash":
         action, risk = args.get("command", ""), classify_command(args.get("command", ""))
     elif tool in ("Edit", "Write", "NotebookEdit"):

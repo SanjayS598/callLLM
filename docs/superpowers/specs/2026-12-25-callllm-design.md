@@ -38,6 +38,8 @@ management routes publicly; touching the user's own working tree.
 - **Worktrees** live in the data directory, outside the user's checkout.
 - **Commands** are argument lists run without a shell. Subprocess environments are
   built from an allowlist, so backend keys never reach an agent.
+- **Isolation.** Children share the server's user, so on Linux each runs under bubblewrap with CallLLM's data and
+  processes hidden. The relay has its own user. Claude's and Codex's own sandboxes limit writes and network.
 - **Development mode** adds a fake agent, and later fake providers, labelled fake
   everywhere. No paid calls or messages without the user's consent.
 

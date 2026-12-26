@@ -4,7 +4,9 @@ set -euo pipefail
 
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo."; exit 1; }
 [ "$(ps -p 1 -o comm=)" = systemd ] || { echo "systemd is not running. On WSL, see docs/SETUP.md first."; exit 1; }
-command -v git >/dev/null || { echo "Install git first."; exit 1; }
+for tool in git bwrap socat; do
+  command -v "$tool" >/dev/null || { echo "Install the packages first: apt install git bubblewrap socat"; exit 1; }
+done
 source_dir="$(cd "$(dirname "$0")/.." && pwd)"
 
 getent group callllm-ingress >/dev/null || groupadd --system callllm-ingress
@@ -16,13 +18,14 @@ usermod -aG callllm-ingress callllm
 install -d -o callllm -g callllm -m 0700 /var/lib/callllm
 # New files inherit the group, which gives the relay read access to this directory only.
 install -d -o callllm -g callllm-ingress -m 2750 /var/lib/callllm-ingress
-sudo -u callllm mkdir -p /home/callllm/projects
+sudo -u callllm mkdir -p /home/callllm/projects /home/callllm/worktrees
 install -d -m 0755 /etc/callllm /opt/callllm
 
 if [ ! -e /etc/callllm/callllm.env ]; then
   cat > /etc/callllm/callllm.env <<'ENV'
 CALLLLM_DATA_DIR=/var/lib/callllm
 CALLLLM_INGRESS_DIR=/var/lib/callllm-ingress
+CALLLLM_WORKTREE_DIR=/home/callllm/worktrees
 CALLLLM_ALLOWED_ROOTS=["/home/callllm/projects"]
 PATH=/home/callllm/.local/bin:/usr/local/bin:/usr/bin:/bin
 ENV

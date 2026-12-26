@@ -4,7 +4,7 @@ Steps marked **You** need your accounts or a decision. Everything else can be sc
 
 ## 1. Linux server
 
-CallLLM needs systemd, Git, and [uv](https://docs.astral.sh/uv/) in `/usr/local/bin`.
+CallLLM needs systemd, `apt install git bubblewrap socat`, and [uv](https://docs.astral.sh/uv/) in `/usr/local/bin`.
 
 **WSL only.** Put this in `/etc/wsl.conf`, then run `wsl --shutdown` in Windows:
 
@@ -16,6 +16,9 @@ systemd=true
 WSL stops when nothing uses it. In Windows Task Scheduler, add a task that runs at startup, whether or not you are
 signed in: `wsl.exe -d <distribution> --exec sleep infinity`. Also stop Windows from sleeping.
 
+**Ubuntu 24.04 or later, not WSL.** AppArmor may stop bubblewrap. If so, follow Claude Code's
+[AppArmor steps](https://code.claude.com/docs/en/sandbox-troubleshooting#apparmor-restriction-stops-bubblewrap).
+
 Then, from a checkout on the server:
 
 ```sh
@@ -23,7 +26,8 @@ sudo deployment/install.sh
 ```
 
 This creates two users. `callllm` runs the server and the agents, and `callllm-ingress` runs the public relay, which can
-read only its own two files. Your own account's files and SSH keys stay out of the agents' reach. Run it again to update.
+read only its own two files. Agents and project commands run in a bubblewrap sandbox that hides CallLLM's data and
+credentials, and the server refuses to start without it. Your own account's files and SSH keys stay out of the agents' reach. Run it again to update.
 
 ## 2. Coding agents
 

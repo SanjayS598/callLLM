@@ -5,10 +5,13 @@ and Codex on an always-on Linux machine by phone, SMS, or a desktop app connecte
 
 ## Status
 
-Built: the execution engine, private API, SMS, Realtime voice, desktop app, and Linux installer.
+Built: the execution engine, private API, SMS, Realtime voice, desktop app, Linux installer, cross-agent review,
+dependent and repeating tasks, and pull requests.
 
-Tested with real Claude Code and Codex, and against fake Twilio and OpenAI servers. **Not yet tested** with real
-Twilio or OpenAI accounts, or installed on the target Linux machine.
+Tested with real Claude Code and Codex on macOS, with the installer in a systemd Ubuntu container, and against fake Twilio
+and OpenAI servers. **Not yet tested:** real Twilio or OpenAI accounts, real agents on Linux, or the target machine.
+
+Not built: project previews, multiple workers, GitHub issue and CI integration, and automatic agent selection.
 
 To install, see [Setup](docs/SETUP.md). For decisions, see the
 [design](docs/superpowers/specs/2026-12-25-callllm-design.md).

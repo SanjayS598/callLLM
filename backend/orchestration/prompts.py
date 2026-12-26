@@ -22,7 +22,7 @@ def goal_prompt(goal: Goal, task: Task) -> str:
     else:
         rules = [
             "Work only inside the current directory, which is an isolated checkout for this task.",
-            "Leave your changes uncommitted. Do not push, merge, or deploy.",
+            "Edit files only: do not stage, commit, push, merge, or deploy. CallLLM handles Git.",
         ]
         if checks:
             rules.append("These commands will be run to verify the result:\n" + _bullets(checks))

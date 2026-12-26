@@ -49,12 +49,19 @@ class Client(httpx.AsyncClient):
         return await self.ok("POST", "/api/goals", json=body, headers=headers)
 
     async def until(self, task_id, *states, timeout=15):
-        async with asyncio.timeout(timeout):
-            while True:
-                task = await self.ok("GET", f"/api/tasks/{task_id}")
-                if task["state"] in states:
-                    return task
-                await asyncio.sleep(0.02)
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    task = await self.ok("GET", f"/api/tasks/{task_id}")
+                    if task["state"] in states:
+                        return task
+                    await asyncio.sleep(0.02)
+        except TimeoutError:
+            waiting = [a["action"] for a in await self.ok("GET", "/api/approvals?status=pending")]
+            events = [e["summary"][:200] for e in await self.ok("GET", f"/api/tasks/{task_id}/events")][-6:]
+            pytest.fail(
+                f"Task {task_id} stayed {task['state']}. Waiting for: {waiting}. Last events: {events}"
+            )
 
 
 @pytest.fixture

@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     # The public ingress is a separate process that relays to the private server.
     ingress_port: int = 8788
     ingress_dir: Path | None = None
+    worktree_dir: Path | None = None
     internal_url: str = "http://127.0.0.1:8787"
 
     @property
@@ -52,4 +53,4 @@ class Settings(BaseSettings):
 
     @property
     def worktrees_dir(self) -> Path:
-        return self.data_dir / "worktrees"
+        return self.worktree_dir or self.data_dir / "worktrees"

@@ -18,10 +18,8 @@ TimeoutStopSec=40
 UMask=0077
 NoNewPrivileges=true
 ProtectSystem=full
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
 PrivateTmp=true
+# ProtectKernelTunables and similar options hide parts of /proc, which stops the agents' own sandboxes from starting.
 MemoryHigh=10G
 TasksMax=2000
 

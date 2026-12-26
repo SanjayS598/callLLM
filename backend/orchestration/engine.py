@@ -459,6 +459,7 @@ class Engine:
     async def _verify(self, task: Task, cwd: Path) -> list[VerificationResult]:
         ws, results = task.goal.workspace, []
         attempt = self._load(task.id).attempt
+        before = await repo.untracked(cwd) if task.base_sha else None
         for kind, commands in (
             ("lint", ws.lint_commands),
             ("test", ws.test_commands),
@@ -479,6 +480,8 @@ class Engine:
                         db, task.id, "verification", f"{kind} {verdict}: {command}", {"output": text[-4000:]}
                     )
                 results.append(row)
+        if before is not None:
+            await repo.remove_new_untracked(cwd, before)
         return results
 
     async def _review(self, task_id: int, run: Run, task: Task, cwd: Path, deadline) -> str | None:

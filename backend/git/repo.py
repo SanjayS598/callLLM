@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import re
+import shutil
+import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from backend.security.process import run_command
@@ -10,10 +13,10 @@ class GitError(RuntimeError):
     pass
 
 
-async def git(cwd: Path | str, *args: str, timeout: float = 60) -> str:
+async def git(cwd: Path | str, *args: str, timeout: float = 60, env: dict[str, str] | None = None) -> str:
     # Hooks are disabled because an agent may have edited them, and these run unsandboxed.
     argv = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args]
-    result = await run_command(argv, cwd, timeout)
+    result = await run_command(argv, cwd, timeout, env)
     if not result.ok:
         raise GitError(f"git {args[0]} failed: {result.output.strip()[-500:] or 'timed out'}")
     return result.output
@@ -56,10 +59,25 @@ async def add_worktree(repo: Path, target: Path, branch: str, base: str) -> str:
     return base_sha
 
 
+@asynccontextmanager
+async def _private_index(worktree: Path):
+    """Stage everything in a throwaway copy of the index, leaving the agent's own staging alone."""
+    index = worktree / (await git(worktree, "rev-parse", "--git-path", "index")).strip()
+    with tempfile.TemporaryDirectory(prefix="callllm-index-") as folder:
+        copy = Path(folder) / "index"
+        if index.exists():
+            shutil.copyfile(index, copy)
+        env = {"GIT_INDEX_FILE": str(copy)}
+        await git(worktree, "add", "-A", env=env)
+        yield env
+
+
 async def changed_files(worktree: Path, base_sha: str) -> list[dict]:
     """Everything changed since the task began, whether or not it is committed."""
-    await git(worktree, "add", "-A")
-    raw = await git(worktree, "diff", "--cached", "--name-status", "--no-renames", "-z", base_sha)
+    async with _private_index(worktree) as env:
+        raw = await git(
+            worktree, "diff", "--cached", "--name-status", "--no-renames", "-z", base_sha, env=env
+        )
     parts = raw.split("\0")
     names = {"A": "created", "M": "modified", "D": "deleted", "T": "modified"}
     pairs = zip(parts[::2], parts[1::2], strict=False)
@@ -67,9 +85,24 @@ async def changed_files(worktree: Path, base_sha: str) -> list[dict]:
 
 
 async def diff(worktree: Path, base_sha: str, limit: int = 400_000) -> str:
-    await git(worktree, "add", "-A")
-    text = await git(worktree, "diff", "--cached", "--no-ext-diff", "--no-textconv", base_sha)
+    async with _private_index(worktree) as env:
+        text = await git(worktree, "diff", "--cached", "--no-ext-diff", "--no-textconv", base_sha, env=env)
     return text if len(text) <= limit else text[:limit] + "\n[diff truncated]\n"
+
+
+async def untracked(worktree: Path) -> set[str]:
+    return set((await git(worktree, "ls-files", "--others", "--exclude-standard", "-z")).split("\0")) - {""}
+
+
+async def remove_new_untracked(worktree: Path, before: set[str]) -> None:
+    """Delete files that verification left behind, so they are not mistaken for the agent's work."""
+    for name in await untracked(worktree) - before:
+        path = worktree / name
+        path.unlink(missing_ok=True)
+        for parent in path.parents:
+            if parent == worktree or any(parent.iterdir()):
+                break
+            parent.rmdir()
 
 
 async def commit_all(worktree: Path, message: str) -> str | None:

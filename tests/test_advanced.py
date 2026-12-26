@@ -121,3 +121,28 @@ async def test_phone_can_publish_only_with_extended_autonomy(client, project, gi
     assert (await ToolBox(services, "voice", "+1").call("create_pull_request", args, "k"))["url"].endswith(
         "/7"
     )
+
+
+@pytest.mark.live
+async def test_live_claude_reviews_codex(make_app, settings, project):
+    import httpx
+
+    from backend.agents.claude import ClaudeAdapter
+    from backend.agents.codex import CodexAdapter
+    from tests.conftest import Client
+
+    app = make_app({"claude": ClaudeAdapter(), "codex": CodexAdapter()})
+    auth = {"Authorization": f"Bearer {settings.token_path.read_text()}"}
+    async with app.router.lifespan_context(app):
+        async with Client(transport=httpx.ASGITransport(app), base_url="http://t", headers=auth) as c:
+            ws = await c.workspace(
+                project, test_commands=["python3 -c 'import calc; assert calc.add(2, 3) == 5'"]
+            )
+            ask = "Create calc.py with a function add(a, b) that returns their sum. Nothing else."
+            task = await c.goal(ws, ask, agent="codex", reviewer="claude", max_retries=1)
+            task = await c.until(
+                task["id"], "completed", "partially_completed", "failed", "blocked", timeout=75
+            )
+            assert task["state"] == "completed", task["state_reason"]
+            events = await c.ok("GET", f"/api/tasks/{task['id']}/events")
+            assert any(e["kind"] == "review" and "VERDICT: APPROVE" in e["summary"] for e in events)

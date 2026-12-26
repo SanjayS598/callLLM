@@ -23,6 +23,15 @@ async def test_verified_change_completes_in_isolated_worktree(client, project):
     assert "+hi" in diff["diff"]
 
 
+async def test_inspection_and_verification_leave_no_trace(client, project):
+    ws = await client.workspace(project, test_commands=["mkdir -p cache/deep", "touch cache/deep/junk.pyc"])
+    task = await client.goal(ws, "write new.txt hi")
+    task = await client.until(task["id"], "completed")
+    assert [f["path"] for f in task["report"]["files"]] == ["new.txt"]
+    await client.ok("GET", f"/api/tasks/{task['id']}/diff")
+    assert sh(task["worktree"], "git", "status", "--porcelain").split() == ["??", "new.txt"]  # Not staged.
+
+
 async def test_failed_verification_is_never_reported_complete(client, project):
     ws = await client.workspace(project, test_commands=["false"], autonomy="autonomous")
     task = await client.goal(ws, "write a.txt x", max_retries=2)
@@ -174,7 +183,7 @@ async def test_live_goals_run_on_both_agents_at_once(make_app, settings, project
             ]
             for task_id in ids:
                 task = await c.until(
-                    task_id, "completed", "failed", "blocked", "partially_completed", timeout=100
+                    task_id, "completed", "failed", "blocked", "partially_completed", timeout=60
                 )
                 assert task["state"] == "completed", task["state_reason"]
                 assert task["report"]["files"] == [{"path": "new.txt", "change": "created"}]
