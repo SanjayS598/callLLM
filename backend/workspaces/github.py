@@ -26,17 +26,19 @@ def _squash(text: str) -> str:
     return "".join(c for c in text.casefold() if c.isalnum())
 
 
-async def find_repository(said: str, cwd: Path) -> str:
-    """Match a spoken or typed name to exactly one repository the signed-in user owns."""
+async def list_repositories(cwd: Path) -> dict[str, str]:
+    """The signed-in user's own repositories, most recently pushed first, as name -> owner/name."""
     argv = ["gh", "repo", "list", "--limit", "1000", "--json", "nameWithOwner", "-q", ".[].nameWithOwner"]
     result = await run_command(argv, cwd, 30)
     if not result.ok:
         raise CloneError("GitHub is unavailable or not signed in on the server.")
-    every = {
-        line.split("/")[1]: line
-        for line in result.output.splitlines()
-        if re.fullmatch(r"[\w-]+/(?!\.)[\w.-]+", line)
-    }
+    lines = [n for n in result.output.splitlines() if re.fullmatch(r"[\w-]+/(?!\.)[\w.-]+", n)]
+    return {line.split("/")[1]: line for line in lines}
+
+
+async def find_repository(said: str, cwd: Path) -> str:
+    """Match a spoken or typed name to exactly one repository the signed-in user owns."""
+    every = await list_repositories(cwd)
     said = said.split("/")[-1]
     bare = re.sub(r"^\s*(?:the|my)\s+|\s+(?:app|repo|repository|project)\s*$", "", said, flags=re.I)
     # The full name goes first, in case a repository really is called "my app".

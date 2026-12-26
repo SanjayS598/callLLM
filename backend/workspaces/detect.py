@@ -19,7 +19,9 @@ _LOCKS = {
 
 async def detect_commands(root: Path) -> dict[str, list[str]]:
     """Look in the project's top folder and those directly inside it."""
-    files = set((await repo.git(root, "ls-files", "-z")).split("\0")) - {""}
+    files = set(
+        (await repo.git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")).split("\0")
+    ) - {""}
     found: dict[str, list[str]] = {"setup_commands": [], "test_commands": [], "build_commands": []}
     folders = {""} | {f.split("/")[0] + "/" for f in files if f.count("/") >= 1}
     for folder in sorted(f for f in folders if re.fullmatch(r"([\w-][\w.-]*/)?", f)):

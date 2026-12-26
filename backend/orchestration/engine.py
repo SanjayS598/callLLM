@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shlex
 import time
 from dataclasses import dataclass, field
@@ -36,7 +37,7 @@ from backend.orchestration.prompts import (
 )
 from backend.orchestration.states import ACTIVE, FINISHED, InvalidTransition
 from backend.orchestration.store import Store
-from backend.security.process import run_command
+from backend.security.process import CommandResult, run_command
 from backend.security.redact import redact
 from backend.workspaces import github
 from backend.workspaces.detect import detect_commands
@@ -44,6 +45,10 @@ from backend.workspaces.paths import PathNotAllowed, resolve_directory
 
 log = logging.getLogger(__name__)
 S = TaskState
+# CallLLM publishes these goals itself, so a request like this is a detour that is not worth phoning the user about.
+_GITHUB = re.compile(
+    r"^Connect to (api\.)?github\.com$|\bgh (pr|issue|repo|run|api|auth)\b|\bgit (push|fetch|pull)\b"
+)
 
 
 class NotPermitted(PermissionError):
@@ -422,13 +427,16 @@ class Engine:
                 for name, value in commands.items():
                     setattr(ws, name, value)
         for command in ws.setup_commands:
-            result = await run_command(shlex.split(command), target, self.settings.verification_timeout_s)
-            self.store.event(
-                task.id, "setup", f"{command} exited {result.exit_code}", {"output": result.output[-4000:]}
-            )
+            result = await self._setup(task.id, command, target)
             if not result.ok and not ws.repository:
                 raise repo.GitError(f"Workspace setup failed: {command}")
         return target
+
+    async def _setup(self, task_id: int, command: str, cwd: Path) -> CommandResult:
+        result = await run_command(shlex.split(command), cwd, self.settings.verification_timeout_s)
+        output = {"output": redact(result.output[-4000:])}
+        self.store.event(task_id, "setup", f"{command} exited {result.exit_code}", output)
+        return result
 
     async def _turn(self, task_id, run, adapter, task, cwd, prompt, deadline) -> TurnResult:
         loop = asyncio.get_running_loop()
@@ -440,6 +448,9 @@ class Engine:
                 self.store.add_event(db, task_id, event.kind, event.summary, event.data)
 
         async def on_approval(request: ApprovalRequest) -> Decision:
+            if task.goal.publish and request.kind == "approval" and _GITHUB.search(request.action):
+                self.store.event(task_id, "approval", f"Declined automatically: {request.action[:300]}")
+                return Decision(False, "CallLLM handles GitHub for this task. Continue without it.")
             waiting = S.AWAITING_CLARIFICATION if request.kind == "clarification" else S.AWAITING_APPROVAL
             with self.store.tx() as db:
                 approval = self.store.create_approval(
@@ -480,6 +491,14 @@ class Engine:
     async def _verify(self, task: Task, cwd: Path) -> list[VerificationResult]:
         ws, results = task.goal.workspace, []
         attempt = self._load(task.id).attempt
+        if ws.repository and not (ws.lint_commands or ws.test_commands or ws.build_commands):
+            # The agent may have added the project's first tests. Later tasks detect them once they are merged.
+            found = await detect_commands(cwd)
+            for command in (
+                found["setup_commands"] if found["test_commands"] or found["build_commands"] else []
+            ):
+                await self._setup(task.id, command, cwd)
+            ws.test_commands, ws.build_commands = found["test_commands"], found["build_commands"]
         before = await repo.untracked(cwd) if task.base_sha else None
         for kind, commands in (
             ("lint", ws.lint_commands),

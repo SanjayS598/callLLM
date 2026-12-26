@@ -356,3 +356,56 @@ async def test_live_one_sentence(make_app, settings, phone_flow, agent):
             assert task["agent"] == agent and task["report"]["pull_request"]
             assert "multiply" in sh(phone_flow, "git", "show", f"{task['branch']}:sum.js")
             assert _calls(c, task["id"]) == [("completed", "call")]
+
+
+async def test_github_detours_do_not_interrupt_the_user(client, phone_flow):
+    from backend.agents.base import ApprovalRequest
+
+    answers, fake = [], client.app.state.services.engine.adapters["fake"]
+    original = fake.run_turn
+
+    async def run_turn(spec, on_event, on_approval):
+        for action in ("Connect to api.github.com", "gh pr list", "git push origin HEAD"):
+            answers.append(await on_approval(ApprovalRequest(action, "", "medium", "")))
+        return await original(spec, on_event, on_approval)
+
+    fake.run_turn = run_turn
+    task = await client.until(
+        (await _tell(client, "fake", "write a.txt x"))["task_id"], "completed", "awaiting_approval"
+    )
+    assert task["state"] == "completed" and not any(a.allowed for a in answers) and len(answers) == 3
+    assert _calls(client, task["id"]) == [("completed", "call")]
+
+
+def test_only_github_requests_are_declined_automatically():
+    from backend.orchestration.engine import _GITHUB
+
+    for action in (
+        "Connect to registry.npmjs.org",
+        "Connect to github.com.evil.example",
+        "rm -rf build",
+        "npm install",
+    ):
+        assert not _GITHUB.search(action), action
+
+
+async def test_tests_the_agent_adds_are_run(client, phone_flow, project):
+    sh(project, "git", "rm", "-q", "package.json", "sum.test.js")
+    sh(project, "git", "commit", "-qm", "no tests")
+    sh(project, "git", "push", "-q", str(phone_flow), "HEAD")
+    made = await _tell(client, "fake", "write a.txt x")
+    bare = await client.until(made["task_id"], "completed", "partially_completed")
+    assert bare["state"] == "partially_completed" and "Not verified" in bare["state_reason"]
+
+    fake = client.app.state.services.engine.adapters["fake"]
+    original = fake.run_turn
+
+    async def run_turn(spec, on_event, on_approval):
+        (spec.cwd / "package.json").write_text('{"scripts": {"test": "node -e 0"}}')
+        return await original(spec, on_event, on_approval)
+
+    fake.run_turn = run_turn
+    made = await _tell(client, "fake", "write b.txt x")
+    task = await client.until(made["task_id"], "completed", "partially_completed")
+    assert task["state"] == "completed", task["state_reason"]
+    assert [c["command"] for c in task["report"]["verification"]] == ["env CI=true npm test"]

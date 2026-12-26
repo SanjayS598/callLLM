@@ -7,7 +7,7 @@ import logging
 import uuid
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, WebSocket
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, update
 
@@ -237,7 +237,7 @@ class Communication:
                         self.notifier.call_ended(call)
             try:
                 await ws.close()
-            except RuntimeError:
+            except (RuntimeError, WebSocketDisconnect):  # The caller hung up first.
                 pass
 
         api.include_router(guarded)

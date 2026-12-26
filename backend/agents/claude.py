@@ -199,6 +199,11 @@ async def _decide(request: dict[str, Any], spec: TurnSpec, on_approval: OnApprov
     elif tool in ("Edit", "Write", "NotebookEdit"):
         path = args.get("file_path") or args.get("notebook_path")
         action, risk = f"{tool} {path}", classify_file_change(path, spec.cwd)
+    elif tool == "SandboxNetworkAccess":
+        action, risk = (
+            f"Connect to {args.get('host')}",
+            Risk("medium", "Sends or receives data over the internet."),
+        )
     else:
         action, risk = (
             f"{tool} {json.dumps(args)[:500]}",
