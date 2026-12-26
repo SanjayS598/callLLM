@@ -38,6 +38,8 @@ from backend.orchestration.states import ACTIVE, FINISHED, InvalidTransition
 from backend.orchestration.store import Store
 from backend.security.process import run_command
 from backend.security.redact import redact
+from backend.workspaces import github
+from backend.workspaces.detect import detect_commands
 from backend.workspaces.paths import PathNotAllowed, resolve_directory
 
 log = logging.getLogger(__name__)
@@ -65,6 +67,7 @@ class Engine:
     def __init__(self, store: Store, settings: Settings, adapters: dict[str, AgentAdapter]):
         self.store, self.settings, self.adapters = store, settings, adapters
         self.runs: dict[int, Run] = {}
+        self.clones: dict[str, asyncio.Task] = {}
         self._waiters: dict[int, asyncio.Future[Decision]] = {}
         self._wake = asyncio.Event()
         self._loop_job: asyncio.Task | None = None
@@ -267,7 +270,7 @@ class Engine:
             state, reason = run.stop_state or S.INTERRUPTED, run.stop_reason or "The run was stopped."
         except TimeoutError:
             state, reason = S.FAILED, "The task reached its maximum runtime. Partial work is preserved."
-        except (repo.GitError, PathNotAllowed, FileNotFoundError) as exc:
+        except (repo.GitError, github.CloneError, PathNotAllowed, FileNotFoundError) as exc:
             state, reason = S.BLOCKED, str(exc)
         except Exception as exc:
             log.exception("Task %s crashed", task_id)
@@ -374,6 +377,13 @@ class Engine:
 
     async def _prepare(self, task: Task) -> Path:
         ws = task.goal.workspace
+        if ws.repository and not Path(ws.path).exists():
+            self.store.event(task.id, "git", f"Cloning {ws.repository}")
+            # Shielded because another task may be waiting for the same clone.
+            await asyncio.shield(
+                github.start_clone(self.clones, self.store, Path(ws.path).parent, ws.repository)
+            )
+            ws = self._load(task.id).goal.workspace
         source = resolve_directory(ws.path, self.settings.allowed_roots)
         if task.autonomy == "read_only":
             return source
@@ -390,6 +400,9 @@ class Engine:
         target = self.settings.worktrees_dir.resolve() / str(ws.id) / f"task-{task.id}"
         branch = repo.branch_name(task.id, task.goal.title)
         base = ws.default_branch or "HEAD"
+        if ws.repository:
+            await repo.git(source, "fetch", "--quiet", "origin", timeout=300)
+            base = f"origin/{ws.default_branch}" if ws.default_branch else base
         if task.depends_on and (first := self._load(task.depends_on)).worktree:
             # Build on the earlier task's work, committing it to its own branch if it was not yet.
             if await repo.commit_all(Path(first.worktree), f"{first.goal.title}\n\nCallLLM task {first.id}"):
@@ -400,12 +413,20 @@ class Engine:
             row = db.get_one(Task, task.id)
             row.worktree, row.branch, row.base_sha = str(target), branch, base_sha
             self.store.add_event(db, task.id, "git", f"Created branch {branch}", {"base": base_sha})
+        configured = [ws.setup_commands, ws.lint_commands, ws.test_commands, ws.build_commands]
+        detected = bool(ws.repository) and not any(configured)
+        if detected:
+            commands = await detect_commands(target)
+            with self.store.tx() as db:
+                ws = db.get_one(Workspace, ws.id)
+                for name, value in commands.items():
+                    setattr(ws, name, value)
         for command in ws.setup_commands:
             result = await run_command(shlex.split(command), target, self.settings.verification_timeout_s)
             self.store.event(
                 task.id, "setup", f"{command} exited {result.exit_code}", {"output": result.output[-4000:]}
             )
-            if not result.ok:
+            if not result.ok and not ws.repository:
                 raise repo.GitError(f"Workspace setup failed: {command}")
         return target
 
@@ -514,7 +535,7 @@ class Engine:
         verdict = result.final_text.strip().splitlines()[-1:] or [""]
         return result.final_text if "VERDICT: CHANGES" in verdict[0].upper() else None
 
-    # Publishing, always at the user's request
+    # Publishing, always at the user's request: from the app, by phone, or as part of the goal
 
     async def publish(self, task_id: int, pull_request: bool) -> str:
         """Push the task's branch, and open a pull request if asked. Returns its address, or the branch."""
@@ -526,7 +547,10 @@ class Engine:
             or not task.branch
         ):
             raise InvalidTransition("Only finished work on a task branch can be published.")
-        tree, title = Path(task.worktree), task.goal.title
+        return await self._publish(task, pull_request, task.report or {})
+
+    async def _publish(self, task: Task, pull_request: bool, report: dict) -> str:
+        task_id, tree, title = task.id, Path(task.worktree), task.goal.title
         await repo.commit_all(tree, f"{title}\n\nCallLLM task {task.id} ({task.agent})")
         if not await repo.changed_files(tree, task.base_sha):
             raise InvalidTransition("There are no changes to publish.")
@@ -536,7 +560,6 @@ class Engine:
             return task.branch
         if task.pull_request:
             return task.pull_request
-        report = task.report or {}
         checks = "\n".join(
             f"- {'Passed' if c['passed'] else 'Failed'}: `{c['command']}`"
             for c in report.get("verification", [])
@@ -545,6 +568,8 @@ class Engine:
         argv = ["gh", "pr", "create", "--head", task.branch, "--title", title, "--body", redact(body)]
         if base := task.goal.workspace.default_branch:
             argv += ["--base", base]
+        if task.goal.workspace.repository:  # Otherwise a fork would target its parent.
+            argv += ["--repo", task.goal.workspace.repository]
         result = await run_command(argv, tree, 90)
         if not result.ok:
             raise repo.GitError(
@@ -571,9 +596,24 @@ class Engine:
         if task.base_sha and not await repo.changed_files(cwd, task.base_sha):
             return S.PARTIALLY_COMPLETED, "The agent finished without changing any files."
         await self._commit(task, cwd)
+        state, reason = S.COMPLETED, "All verification commands passed."
         if not verified:
-            return S.PARTIALLY_COMPLETED, "Not verified: this workspace has no test, lint, or build commands."
-        return S.COMPLETED, "All verification commands passed."
+            state, reason = (
+                S.PARTIALLY_COMPLETED,
+                "Not verified: this workspace has no test, lint, or build commands.",
+            )
+        if task.goal.publish and task.base_sha:
+            try:
+                url = await self._publish(
+                    self._load(task.id), True, await self._report(task.id, state, reason)
+                )
+                reason += f" Pull request: {url}"
+            except repo.GitError as exc:
+                state, reason = (
+                    S.PARTIALLY_COMPLETED,
+                    f"{reason} The work is saved but publishing failed: {exc}",
+                )
+        return state, reason
 
     async def _commit(self, task: Task, cwd: Path) -> None:
         if task.autonomy not in ("autonomous", "extended") or not task.base_sha:
@@ -625,5 +665,6 @@ class Engine:
                 for c in reversed(list(latest.values()))
             ],
             "branch": task.branch,
+            "pull_request": task.pull_request,
             "duration_s": round((now() - task.started_at).total_seconds()) if task.started_at else None,
         }

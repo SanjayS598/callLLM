@@ -42,7 +42,8 @@ npm install -g --prefix ~/.local @openai/codex
 codex login --device-auth
 ```
 
-Clone your projects into `/home/callllm/projects`. Work moves between machines through Git.
+Then run `gh auth login` and `gh auth setup-git`. CallLLM clones your GitHub repositories when you name them by phone.
+Put anything else in `/home/callllm/projects`. Node 20 or later is needed for most JavaScript projects. Work moves between machines through Git.
 
 ## 3. Tailscale
 

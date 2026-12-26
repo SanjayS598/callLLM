@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -54,7 +53,6 @@ class Services:
     pin: PinGuard
     telephony: TelephonyProvider
     active_calls: set[int] = field(default_factory=set)
-    clones: dict[str, asyncio.Task] = field(default_factory=dict)
 
     @property
     def config(self) -> RuntimeConfig:

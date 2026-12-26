@@ -45,6 +45,7 @@ def create_goal(
                 acceptance_criteria=data.get("acceptance_criteria") or [],
                 constraints=data.get("constraints") or [],
                 source=source,
+                publish=bool(data.get("publish")),
                 notification=data.get("notification") or ws.notification,
             )
             db.add(goal)

@@ -10,8 +10,9 @@ from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from backend.database.models import Workspace
+from backend.database.models import Autonomy, Workspace
 from backend.git import repo
 from backend.orchestration.store import Store
 from backend.security.process import run_command
@@ -36,9 +37,10 @@ async def find_repository(said: str, cwd: Path) -> str:
         for line in result.output.splitlines()
         if re.fullmatch(r"[\w-]+/(?!\.)[\w.-]+", line)
     }
-    want = _squash(
-        re.sub(r"^\s*(?:the|my)\s+|\s+(?:repo|repository|project)\s*$", "", said.split("/")[-1], flags=re.I)
-    )
+    said = said.split("/")[-1]
+    bare = re.sub(r"^\s*(?:the|my)\s+|\s+(?:app|repo|repository|project)\s*$", "", said, flags=re.I)
+    # The full name goes first, in case a repository really is called "my app".
+    want = next((w for w in (_squash(said), _squash(bare)) if w in map(_squash, every)), _squash(bare))
     if not want:
         raise CloneError("Which repository?")
     found = [n for n in every if _squash(n) == want]
@@ -54,6 +56,19 @@ async def find_repository(said: str, cwd: Path) -> str:
     raise CloneError("No GitHub repository of yours has that name.")
 
 
+def register(db: Session, root: Path, full_name: str) -> Workspace:
+    """Add a repository as a workspace, whether or not it is cloned yet. A task clones it when it starts."""
+    path = str(root / full_name.split("/")[1])
+    ws = db.scalar(select(Workspace).where(Workspace.path == path))
+    if not ws:
+        # The user asks for these by phone, so the work is finished, pushed, and reported without the desktop app.
+        ws = Workspace(path=path, name=Path(path).name, is_git=True, autonomy=Autonomy.EXTENDED)
+        db.add(ws)
+    ws.repository, ws.archived = full_name, False
+    db.flush()
+    return ws
+
+
 async def clone(store: Store, root: Path, full_name: str) -> str:
     """Clone `owner/name` into `root` and register it. Returns the workspace name. Safe to repeat."""
     name = full_name.split("/")[1]
@@ -64,6 +79,8 @@ async def clone(store: Store, root: Path, full_name: str) -> str:
             result = await run_command(["gh", "repo", "clone", full_name, str(partial)], root, 900)
             if not result.ok:
                 raise CloneError(f"Cloning {name} failed. Nothing was added.")
+            with (partial / ".git/info/exclude").open("a") as f:
+                f.write("\nnode_modules/\n.venv/\n__pycache__/\n.pytest_cache/\n")
             partial.rename(path)
         finally:
             shutil.rmtree(partial, ignore_errors=True)
@@ -72,12 +89,8 @@ async def clone(store: Store, root: Path, full_name: str) -> str:
     branch = await repo.default_branch(path)
     try:
         with store.tx() as db:
-            ws = db.scalar(select(Workspace).where(Workspace.path == str(path)))
-            if not ws:
-                ws = Workspace(path=str(path), name=name, is_git=True, default_branch=branch)
-                db.add(ws)
-            ws.archived = False
-            db.flush()
+            ws = register(db, root, full_name)
+            ws.default_branch = ws.default_branch or branch
             return ws.name
     except IntegrityError:
         raise CloneError(f"Another project is already called {name}.") from None

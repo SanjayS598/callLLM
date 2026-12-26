@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { api, type Config, type ConfigInfo, type Status, type Usage, useLive } from "../api";
 import { Act, Field, Problem } from "../ui";
 
@@ -17,24 +17,28 @@ function Secret({ name, label, set, reload }: { name: string; label: string; set
 }
 
 export default function Settings({ status, reload: reloadStatus, disconnect }: { status?: Status; reload: () => Promise<void>; disconnect: () => Promise<void> }) {
-  const { data, error, reload } = useLive<ConfigInfo>("/config", () => false, 3_600_000);
+  const { data, error, reload } = useLive<ConfigInfo>("/config", () => false, 5_000);
   const usage = useLive<Usage>("/usage", () => false, 60_000);
-  const [form, setForm] = useState<Config>();
-  const [numbers, setNumbers] = useState("");
+  // Only what the user changed here. Everything else follows the server, which others can change too.
+  const [edits, setEdits] = useState<Partial<Config>>({});
+  const [typedNumbers, setNumbers] = useState<string>();
   const [pin, setPin] = useState("");
   const [saved, setSaved] = useState(false);
-  useEffect(() => { if (data && !form) { setForm(data.config); setNumbers(data.config.authorized_numbers.join(", ")); } }, [data, form]);
-  if (!form || !data) return <Problem>{error}</Problem>;
-  const set = <K extends keyof Config>(k: K, v: Config[K]) => { setSaved(false); setForm({ ...form, [k]: v }); };
+  if (!data) return <Problem>{error}</Problem>;
+  const form = { ...data.config, ...edits };
+  const numbers = typedNumbers ?? data.config.authorized_numbers.join(", ");
+  const set = <K extends keyof Config>(k: K, v: Config[K]) => { setSaved(false); setEdits((old) => ({ ...old, [k]: v })); };
   const text = (k: "public_url" | "twilio_number" | "realtime_model" | "voice" | "sms_model" | "timezone", placeholder = "") => <input className="field" value={form[k] ?? ""} placeholder={placeholder} onChange={(e) => set(k, (e.target.value || (["twilio_number", "sms_model"].includes(k) ? null : "")) as never)} />;
   const number = (k: "call_retries" | "max_call_minutes" | "monthly_budget_usd" | "transcript_days") => <input className="field" type="number" min={0} value={form[k]} onChange={(e) => set(k, Number(e.target.value))} />;
   const clock = (k: "quiet_start" | "quiet_end" | "digest_time") => <input className="field" type="time" value={form[k] ?? ""} onChange={(e) => set(k, (e.target.value || null) as never)} />;
   const save = async () => {
-    const next = await api<Config>("PUT", "/config", { ...form, authorized_numbers: numbers.split(",").map((s) => s.trim()).filter(Boolean) });
-    setForm(next);
-    setNumbers(next.authorized_numbers.join(", "));
-    setSaved(true);
+    const latest = await api<ConfigInfo>("GET", "/config");
+    const listed = typedNumbers === undefined ? {} : { authorized_numbers: typedNumbers.split(",").map((n) => n.trim()).filter(Boolean) };
+    await api("PUT", "/config", { ...latest.config, ...edits, ...listed });
     await reload();
+    setEdits({});
+    setNumbers(undefined);
+    setSaved(true);
   };
   return (
     <div className="max-w-3xl space-y-6">

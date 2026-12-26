@@ -61,6 +61,7 @@ class Workspace(Base):
     path: Mapped[str] = mapped_column(Text, unique=True)
     aliases: Mapped[list[Any]] = mapped_column(default=list)
     is_git: Mapped[bool]
+    repository: Mapped[str | None] = mapped_column(String(200))  # GitHub "owner/name", if cloned from there.
     allow_non_git: Mapped[bool] = mapped_column(default=False)
     default_branch: Mapped[str | None] = mapped_column(String(200))
     preferred_agent: Mapped[str] = mapped_column(String(20), default="claude")
@@ -85,6 +86,7 @@ class Goal(Base):
     acceptance_criteria: Mapped[list[Any]] = mapped_column(default=list)
     constraints: Mapped[list[Any]] = mapped_column(default=list)
     source: Mapped[str] = mapped_column(String(20), default="desktop")
+    publish: Mapped[bool] = mapped_column(default=False)  # Push and open a pull request when done.
     notification: Mapped[str] = mapped_column(String(20), default="desktop")
     created_at: Mapped[datetime] = mapped_column(default=now)
     workspace: Mapped[Workspace] = relationship()

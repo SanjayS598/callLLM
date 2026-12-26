@@ -111,9 +111,9 @@ async def _respond(s: Services, tools: ToolBox, row: Message) -> str:
         ws = tools.resolve_workspace(text)
     except ValueError as exc:
         return f"{exc} Text COMMANDS for help."
-    result = await tools.call(
-        "create_goal", {"workspace": ws.name, "title": text[:80], "instructions": row.body}, key
-    )
+    agent = re.match(r"(?:tell|ask|have|get|use)\s+(claude|codex)\b", text, re.I)
+    args = {"workspace": ws.name, "title": text[:80], "instructions": row.body}
+    result = await tools.call("create_goal", {**args, "agent": agent and agent[1].lower()}, key)
     return _render(result)
 
 
@@ -185,7 +185,7 @@ def _render(r: dict) -> str:
         )
     if "approval_id" in r:
         return f"Request {r['approval_id']} {r['result']}."
-    if "notify" in r:
+    if "notify" in r and "state" not in r:
         return f"Task {r['task_id']}: notifications set to {r['notify']}."
     if "state" in r:
         head = f"Task {r['task_id']} ({r['title'][:60]}, {r['project']}, {r['agent']})"

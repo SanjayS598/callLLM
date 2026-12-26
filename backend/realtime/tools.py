@@ -39,6 +39,10 @@ class ToolError(ValueError):
     """A problem worth explaining to the caller."""
 
 
+class UnknownProject(ToolError):
+    pass
+
+
 class Args(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -65,13 +69,16 @@ class CreateArgs(WorkspaceArgs):
     acceptance_criteria: list[str] = Field(
         [], max_length=20, description="Checkable outcomes the user stated or implied."
     )
-    agent: Literal["claude", "codex"] | None = Field(None, description="Only if the user chose one.")
+    agent: Literal["claude", "codex"] | None = Field(
+        None, description="The agent the user named, as in 'tell Claude to' or 'have Codex'."
+    )
     notify: Literal["call", "sms", "both", "none"] | None = Field(
         None, description="Only if the user chose one."
     )
     reviewer: Literal["claude", "codex"] | None = Field(
         None, description="An agent to review the work, only if asked."
     )
+    publish: bool = Field(True, description="False only if the user said not to push or open a pull request.")
     after_task_id: int | None = Field(None, description="Start only once this task completes, only if asked.")
 
 
@@ -121,7 +128,7 @@ class ToolBox:
             "list_available_agents": Tool("Say which coding agents are ready.", NoArgs, self.agents),
             "list_active_tasks": Tool("List unfinished tasks and recent results.", NoArgs, self.active_tasks),
             "get_task_status": Tool("Get a task's current state.", TaskArgs, self.task_status),
-            "create_goal": Tool("Start a new coding task. Confirm the project first if it is unclear.", CreateArgs, self.create),
+            "create_goal": Tool("Give a coding agent a task. The project can be any of the user's GitHub repositories: it is cloned if needed. The agent's work is tested, pushed as a pull request, and the user is called with the results.", CreateArgs, self.create),
             "schedule_task": Tool("Create a coding task that starts later.", ScheduleArgs, self.create),
             "repeat_task": Tool("Create a coding task that repeats on chosen weekdays.", RepeatArgs, self.repeat),
             "create_pull_request": Tool("Push a finished task and open a pull request, only when asked.", TaskArgs, self.pull_request),
@@ -198,7 +205,7 @@ class ToolBox:
             if found:
                 raise ToolError("Which project: " + ", ".join(w.name for w in found) + "?")
         known = ", ".join(w.name for w in every) or "none are registered yet"
-        raise ToolError(f"No project matches '{said}'. Projects: {known}.")
+        raise UnknownProject(f"No project matches '{said}'. Projects: {known}.")
 
     def _task(self, args: TaskArgs) -> Task:
         task_id = args.task_id or self.s.focus(self.number)
@@ -235,7 +242,7 @@ class ToolBox:
     async def clone_repository(self, args: CloneArgs) -> dict:
         root = self.s.settings.allowed_roots[0].expanduser().resolve()
         full_name = await github.find_repository(args.repository, root)
-        job = github.start_clone(self.s.clones, self._store, root, full_name)
+        job = github.start_clone(self.s.engine.clones, self._store, root, full_name)
         name = full_name.split("/")[1]
         # A caller should not wait in silence, so a slow clone finishes in the background.
         done, _ = await asyncio.wait([job], timeout=CLONE_WAIT)
@@ -280,10 +287,31 @@ class ToolBox:
             events = [e.summary[:200] for e in db.scalars(query.order_by(TaskEvent.id.desc()).limit(3))]
         return {**self._brief(task), "latest_activity": events}
 
-    def create(self, args: CreateArgs, key: str) -> dict:
-        ws = self.resolve_workspace(args.workspace)
+    async def _find_workspace(self, said: str) -> Workspace:
+        """A registered project, or else a GitHub repository with that name, which its first task will clone."""
+        try:
+            return self.resolve_workspace(said)
+        except UnknownProject as unknown:
+            root = self.s.settings.allowed_roots[0].expanduser().resolve()
+            try:
+                full_name = await github.find_repository(said, root)
+            except github.CloneError as exc:
+                raise ToolError(f"{unknown} {exc}") from None
+        with self._store.tx() as db:
+            return github.register(db, root, full_name)
+
+    @staticmethod
+    def _outcome(ws: Workspace, args: CreateArgs) -> dict:
+        """What happens when a task started by phone ends. The user is away, so call unless told otherwise."""
+        return {
+            "publish": bool(args.publish and ws.repository and ws.autonomy == "extended"),
+            "notification": args.notify or ("call" if ws.notification == "desktop" else ws.notification),
+        }
+
+    async def create(self, args: CreateArgs, key: str) -> dict:
+        ws = await self._find_workspace(args.workspace)
         data = args.model_dump(include={"title", "instructions", "acceptance_criteria", "agent", "reviewer"})
-        data |= {"workspace_id": ws.id, "notification": args.notify, "depends_on": args.after_task_id}
+        data |= {"workspace_id": ws.id, "depends_on": args.after_task_id, **self._outcome(ws, args)}
         if isinstance(args, ScheduleArgs):
             zone = ZoneInfo(self.s.config.timezone)
             start = args.start_at if args.start_at.tzinfo else args.start_at.replace(tzinfo=zone)
@@ -297,15 +325,16 @@ class ToolBox:
         return {
             **self._brief(task),
             "result": note if created else "already created",
-            "verifies": bool(ws.test_commands or ws.build_commands or ws.lint_commands),
+            "opens_pull_request": data["publish"],
+            "notify": data["notification"],
         }
 
-    def repeat(self, args: RepeatArgs) -> dict:
-        ws = self.resolve_workspace(args.workspace)
+    async def repeat(self, args: RepeatArgs) -> dict:
+        ws = await self._find_workspace(args.workspace)
         names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
         days = sorted({names.index(d) for d in args.days})
         goal = args.model_dump(include={"title", "instructions", "acceptance_criteria", "agent", "reviewer"})
-        goal |= {"workspace_id": ws.id, "notification": args.notify}
+        goal |= {"workspace_id": ws.id, **self._outcome(ws, args)}
         with self._store.tx() as db:
             row = Schedule(
                 goal=goal, days=days, at=args.at, next_run_at=next_run(days, args.at, self.s.config.timezone)
@@ -362,7 +391,8 @@ class ToolBox:
         r = task.report
         return {
             **self._brief(task), "summary": r["agent_summary"][:1500], "files_changed": len(r["files"]),
-            "verification": r["verification"], "branch": r["branch"], "duration_s": r["duration_s"],
+            "verification": r["verification"], "branch": r["branch"],
+            "pull_request": r.get("pull_request"), "duration_s": r["duration_s"],
         }  # fmt: skip
 
     def changed_files(self, args: TaskArgs) -> dict:
