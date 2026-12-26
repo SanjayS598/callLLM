@@ -21,7 +21,7 @@ from backend.realtime.voice import tone
 from backend.runtime import RuntimeConfig, normalize_number
 from backend.telephony import calls
 from backend.telephony.ingress import create_ingress
-from backend.telephony.signature import sign
+from backend.telephony.signature import sign, valid
 
 ME, TOKEN, PUBLIC, PIN = "+12025550123", "twilio-secret", "https://box.example.ts.net", "482913"
 
@@ -63,6 +63,18 @@ async def eventually(check, timeout=10):
 def test_signature_matches_the_official_library():
     url, params = f"{PUBLIC}/twilio/sms", {"From": ME, "Body": "héllo & bye", "Z": "", "A": "1"}
     assert RequestValidator(TOKEN).validate(url, params, sign(TOKEN, url, params.items()))
+
+
+def test_signature_is_accepted_with_or_without_the_port():
+    for scheme in ("https", "wss"):
+        plain = f"{scheme}://box.example.ts.net/twilio/voice"
+        ours, params = plain.replace(".net/", ".net:8443/"), [("From", ME)]
+        for signed in (plain, ours):
+            signature = sign(TOKEN, signed, params)
+            assert valid(TOKEN, [ours], params, signature)
+            assert scheme == "wss" or RequestValidator(TOKEN).validate(ours, dict(params), signature)
+            assert not valid("other token", [ours], params, signature)
+        assert not valid(TOKEN, [ours], params, sign(TOKEN, plain.replace("box", "evil"), params))
 
 
 def test_numbers():

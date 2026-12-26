@@ -105,7 +105,7 @@ def create_ingress(settings: Settings | None = None, client: httpx.AsyncClient |
         finally:
             try:
                 await ws.close()
-            except RuntimeError:
+            except (RuntimeError, WebSocketDisconnect):  # The caller hung up first.
                 pass
 
     return app
