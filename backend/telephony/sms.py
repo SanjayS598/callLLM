@@ -18,7 +18,7 @@ from backend.telephony.providers import DeliveryError
 log = logging.getLogger(__name__)
 
 HELP = (
-    "Text a request that names a project, or: STATUS [task], TASKS, PROJECTS, STOP TASK 4, PAUSE 4, RESUME 4, "
+    "Text a request that names a project, or: STATUS [task], TASKS, PROJECTS, CLONE repo, STOP TASK 4, PAUSE 4, RESUME 4, "
     "RUN TESTS [task], USE CLAUDE or USE CODEX, CALL ME, TEXT ME, YES 7, NO 7, ANSWER 7 your answer."
 )
 SMS_PROMPT = """You are CallLLM, controlling coding agents on the user's server by text message.
@@ -31,6 +31,7 @@ _COMMANDS: list[tuple[str, str, dict]] = [
     (rf"(?:status|how(?:'s| is) (?:it|that|that task) going|what(?:'s| is) the status)(?: of)?{_N}", "get_task_status", {}),
     (r"tasks|list tasks", "list_active_tasks", {}),
     (r"projects|workspaces|list projects", "list_workspaces", {}),
+    (r"clone (?P<repository>.+)", "clone_repository", {}),
     (r"approvals|pending", "list_pending_approvals", {}),
     (rf"(?:stop|cancel){_N}", "cancel_task", {}),
     (rf"pause{_N}", "pause_task", {}),
@@ -167,6 +168,8 @@ async def _ask_model(s: Services, tools: ToolBox, text: str, key: str) -> str:
 def _render(r: dict) -> str:
     if "error" in r:
         return r["error"]
+    if "repository" in r:
+        return f"{r['repository']}: {r['result']}."
     if "projects" in r:
         return "Projects: " + (", ".join(p["name"] for p in r["projects"]) or "none registered.")
     if "pending" in r:

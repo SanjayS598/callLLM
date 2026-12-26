@@ -146,3 +146,69 @@ async def test_live_claude_reviews_codex(make_app, settings, project):
             assert task["state"] == "completed", task["state_reason"]
             events = await c.ok("GET", f"/api/tasks/{task['id']}/events")
             assert any(e["kind"] == "review" and "VERDICT: APPROVE" in e["summary"] for e in events)
+
+
+@pytest.fixture
+def owned_repos(project, tmp_path, monkeypatch):
+    """A stand-in for gh that lists three repositories and clones them from a local one."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(
+        f"""#!/bin/sh
+echo "$@" >> "{tmp_path}/gh.log"
+if [ "$2" = list ]; then printf 'me/Macro-Tracker\\nme/mini_game\\nme/mini_golf\\n'; exit; fi
+sleep "$(cat "{tmp_path}/delay" 2>/dev/null || echo 0)"
+[ -e "{tmp_path}/broken" ] && {{ mkdir -p "$4/half"; exit 1; }}
+exec git clone -q "{project}" "$4"
+"""
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin:/usr/sbin:/opt/homebrew/bin")
+    return tmp_path
+
+
+async def test_clone_adds_only_the_named_repository(client, owned_repos):
+    from backend.realtime.tools import ToolBox
+
+    services = client.app.state.services
+    root = services.settings.allowed_roots[0].resolve()
+    tools = ToolBox(services, "voice", "+1")
+
+    async def ask(name):
+        return await tools.call("clone_repository", {"repository": name}, "k")
+
+    assert "mini_game, mini_golf" in (await ask("mini"))["error"]
+    assert "Macro-Tracker" in (await ask("macro tracer"))["error"]
+    assert "error" in await ask("../../etc")
+    assert "repo clone " not in (owned_repos / "gh.log").read_text()
+
+    (owned_repos / "broken").touch()
+    assert "failed" in (await ask("macro tracker"))["error"]
+    assert not list(root.glob("*acro*")) and not list(root.glob(".*cloning"))
+    (owned_repos / "broken").unlink()
+
+    for _ in range(2):  # Asking again is harmless.
+        assert await ask("my macro tracker repo") == {
+            "repository": "Macro-Tracker",
+            "result": "cloned and ready",
+        }
+    assert (root / "Macro-Tracker/README").exists() and not (root / "mini_game").exists()
+    assert tools.resolve_workspace("macro tracker").path == str(root / "Macro-Tracker")
+
+
+async def test_slow_clone_continues_in_the_background(client, owned_repos, monkeypatch):
+    from backend.realtime import tools as module
+
+    monkeypatch.setattr(module, "CLONE_WAIT", 0.3)
+    (owned_repos / "delay").write_text("1")
+    services = client.app.state.services
+    tools = module.ToolBox(services, "sms", "+1")
+    for _ in range(2):
+        assert (
+            "still cloning"
+            in (await tools.call("clone_repository", {"repository": "mini game"}, "k"))["result"]
+        )
+    await services.clones["me/mini_game"]
+    assert (owned_repos / "gh.log").read_text().count("repo clone ") == 1
+    assert tools.resolve_workspace("mini game")

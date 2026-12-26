@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 from collections.abc import Callable
@@ -28,8 +29,10 @@ from backend.monitoring.resources import snapshot
 from backend.orchestration.goals import create_goal, next_run
 from backend.orchestration.states import FINISHED
 from backend.services import Services
+from backend.workspaces import github
 
 log = logging.getLogger(__name__)
+CLONE_WAIT = 12
 
 
 class ToolError(ValueError):
@@ -46,6 +49,10 @@ class NoArgs(Args):
 
 class WorkspaceArgs(Args):
     workspace: str = Field(description="Project name or alias, as the user said it.")
+
+
+class CloneArgs(Args):
+    repository: str = Field(max_length=200, description="Repository name, as the user said it.")
 
 
 class TaskArgs(Args):
@@ -109,6 +116,7 @@ class ToolBox:
         self._store = services.store
         self.tools: dict[str, Tool] = {
             "list_workspaces": Tool("List the user's projects.", NoArgs, self.list_workspaces),
+            "clone_repository": Tool("Add one of the user's GitHub repositories as a project. Only for a repository the user asked for by name.", CloneArgs, self.clone_repository),
             "get_workspace_details": Tool("Describe one project's setup.", WorkspaceArgs, self.workspace_details),
             "list_available_agents": Tool("Say which coding agents are ready.", NoArgs, self.agents),
             "list_active_tasks": Tool("List unfinished tasks and recent results.", NoArgs, self.active_tasks),
@@ -223,6 +231,20 @@ class ToolBox:
         with self._store.sessions() as db:
             rows = db.scalars(select(Workspace).where(~Workspace.archived).order_by(Workspace.name)).all()
         return {"projects": [{"name": w.name, "aliases": w.aliases} for w in rows]}
+
+    async def clone_repository(self, args: CloneArgs) -> dict:
+        root = self.s.settings.allowed_roots[0].expanduser().resolve()
+        full_name = await github.find_repository(args.repository, root)
+        job = github.start_clone(self.s.clones, self._store, root, full_name)
+        name = full_name.split("/")[1]
+        # A caller should not wait in silence, so a slow clone finishes in the background.
+        done, _ = await asyncio.wait([job], timeout=CLONE_WAIT)
+        if not done:
+            return {
+                "repository": name,
+                "result": "still cloning; it will appear in the project list when done",
+            }
+        return {"repository": job.result(), "result": "cloned and ready"}
 
     def workspace_details(self, args: WorkspaceArgs) -> dict:
         w = self.resolve_workspace(args.workspace)
