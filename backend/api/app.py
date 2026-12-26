@@ -30,13 +30,22 @@ from backend.agents.fake import FakeAdapter
 from backend.api import schemas as s
 from backend.api.communication import communication_routes
 from backend.config import Settings
-from backend.database.models import Approval, Goal, Task, TaskEvent, TaskState, VerificationResult, Workspace
+from backend.database.models import (
+    Approval,
+    Goal,
+    Schedule,
+    Task,
+    TaskEvent,
+    TaskState,
+    VerificationResult,
+    Workspace,
+)
 from backend.database.session import open_database
 from backend.git import repo
 from backend.monitoring.resources import snapshot
 from backend.notifications.notifier import Notifier
 from backend.orchestration.engine import Engine, NotPermitted
-from backend.orchestration.goals import UnknownWorkspace, create_goal
+from backend.orchestration.goals import UnknownWorkspace, create_goal, next_run
 from backend.orchestration.states import InvalidTransition
 from backend.orchestration.store import EventBus, Store, event_json
 from backend.runtime import Secrets
@@ -207,7 +216,10 @@ def create_app(
     @api.post("/goals", response_model=s.TaskOut, status_code=201)
     async def add_goal(body: s.GoalCreate, idempotency_key: str | None = Header(None, max_length=150)):
         key = f"{VIA}:{idempotency_key}" if idempotency_key else None
-        task_id, _ = create_goal(store, settings, body.model_dump(), VIA, key)
+        try:
+            task_id, _ = create_goal(store, settings, body.model_dump(), VIA, key)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         engine.wake()
         return load_task(task_id)
 
@@ -273,6 +285,38 @@ def create_app(
     async def instruct_task(task_id: int, body: s.InstructionIn):
         audited(task_id, "instruct")
         return {"delivery": engine.instruct(task_id, body.text)}
+
+    @api.post("/tasks/{task_id}/publish")
+    async def publish_task(task_id: int, body: s.PublishIn):
+        audited(task_id, "publish")
+        return {"result": await engine.publish(task_id, body.pull_request)}
+
+    @api.post("/tasks/{task_id}/discard", status_code=204)
+    async def discard_task(task_id: int):
+        audited(task_id, "discard")
+        await engine.discard(task_id)
+
+    @api.get("/schedules", response_model=list[s.ScheduleOut])
+    async def schedules():
+        with store.sessions() as db:
+            return db.scalars(select(Schedule).order_by(Schedule.next_run_at)).all()
+
+    @api.post("/schedules", response_model=s.ScheduleOut, status_code=201)
+    async def add_schedule(body: s.ScheduleIn):
+        days = sorted(set(body.days))
+        with store.tx() as db:
+            db.get_one(Workspace, body.goal.workspace_id)
+            row = Schedule(goal=body.goal.model_dump(exclude={"depends_on"}), days=days, at=body.at)
+            row.next_run_at = next_run(days, body.at, services.config.timezone)
+            db.add(row)
+            store.audit(db, VIA, "schedule.add", title=body.goal.title)
+        return row
+
+    @api.delete("/schedules/{schedule_id}", status_code=204)
+    async def remove_schedule(schedule_id: int):
+        with store.tx() as db:
+            db.delete(db.get_one(Schedule, schedule_id))
+            store.audit(db, VIA, "schedule.remove", schedule_id=schedule_id)
 
     @api.post("/tasks/{task_id}/priority", response_model=s.TaskOut)
     async def prioritize_task(task_id: int, body: s.PriorityIn):

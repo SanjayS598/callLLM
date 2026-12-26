@@ -13,7 +13,8 @@ export type Task = {
   id: number;
   goal: { id: number; workspace_id: number; title: string; instructions: string; acceptance_criteria: string[]; constraints: string[]; source: string; notification: string };
   state: TaskState; state_reason: string; agent: string; model: string | null; autonomy: string; priority: number;
-  attempt: number; max_retries: number; branch: string | null; worktree: string | null; report: Report | null;
+  attempt: number; max_retries: number; reviewer: string | null; depends_on: number | null; not_before: string | null;
+  pull_request: string | null; branch: string | null; worktree: string | null; report: Report | null;
   created_at: string; started_at: string | null; finished_at: string | null;
 };
 export type Workspace = {
@@ -27,6 +28,7 @@ export type Approval = {
   risk_detail: string; status: string; answer: string | null; decided_via: string | null; expires_at: string; created_at: string;
 };
 export type TaskEvent = { id: number; task_id: number; kind: string; summary: string; data: Record<string, unknown>; created_at: string };
+export type Schedule = { id: number; goal: { title: string; workspace_id: number }; days: number[]; at: string; next_run_at: string };
 export type Verification = Check & { id: number; attempt: number; duration_s: number; output: string };
 export type Agent = { name: string; installed: boolean; version: string | null; authenticated: boolean | null; detail: string; capabilities: string[]; fake: boolean };
 export type Status = {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Go } from "../App";
-import { api, type Approval, type FileChange, onEvent, type Task, type TaskEvent, type TaskState, useLive, type Verification, type Workspace } from "../api";
-import { duration, FINISHED, LABEL, taskDuration, when } from "../format";
+import { api, type Approval, type FileChange, onEvent, type Schedule, type Task, type TaskEvent, type TaskState, useLive, type Verification, type Workspace } from "../api";
+import { dayNames, DAYS, duration, FINISHED, LABEL, taskDuration, when } from "../format";
 import { Act, AUTONOMY, Dialog, Empty, Field, NOTIFY, Pick, Problem, StageLine, StateTag } from "../ui";
 import { ApprovalRow } from "./Approvals";
 
@@ -32,6 +32,7 @@ export default function Tasks({ taskId, go }: { taskId?: number; go: Go }) {
   const [view, setView] = useState("All");
   const [creating, setCreating] = useState(false);
   const { data, error, reload } = useLive<Task[]>("/tasks?limit=300", (e) => e.kind === "state");
+  const schedules = useLive<Schedule[]>("/schedules");
   const shown = data?.filter((t) => VIEWS[view]!(t.state)) ?? [];
   return (
     <div className={taskId ? "grid gap-8 lg:grid-cols-[320px_minmax(0,1fr)]" : "max-w-4xl"}>
@@ -43,26 +44,44 @@ export default function Tasks({ taskId, go }: { taskId?: number; go: Go }) {
         <Problem>{error}</Problem>
         {shown.map((t) => <TaskRow key={t.id} task={t} go={go} selected={t.id === taskId} />)}
         {data && !shown.length && <Empty>{view === "All" ? "No tasks yet. Create one here, or call or text CallLLM." : `No ${view.toLowerCase()} tasks.`}</Empty>}
+        {!!schedules.data?.length && (
+          <div className="mt-8">
+            <h2 className="mb-2">Repeating</h2>
+            {schedules.data.map((s) => (
+              <div key={s.id} className="flex items-center justify-between gap-3 border-t border-line px-2 py-2">
+                <div className="min-w-0"><p className="truncate font-medium">{s.goal.title}</p><p className="text-sm text-dim">{dayNames(s.days)} at {s.at}, next {when(s.next_run_at)}</p></div>
+                <Act confirm="Stop repeating?" run={async () => { await api("DELETE", `/schedules/${s.id}`); await schedules.reload(); }}>Remove</Act>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
       {taskId && <Detail key={taskId} id={taskId} go={go} />}
-      {creating && <NewTask onClose={() => setCreating(false)} onCreated={(t) => { setCreating(false); void reload(); go("Tasks", t.id); }} />}
+      {creating && <NewTask tasks={data ?? []} onClose={() => setCreating(false)} onCreated={(t) => { setCreating(false); void reload(); void schedules.reload(); if (t) go("Tasks", t.id); }} />}
     </div>
   );
 }
 
-function NewTask({ onClose, onCreated }: { onClose: () => void; onCreated: (t: Task) => void }) {
+function NewTask({ tasks, onClose, onCreated }: { tasks: Task[]; onClose: () => void; onCreated: (t?: Task) => void }) {
   const { data: workspaces } = useLive<Workspace[]>("/workspaces", () => false);
   const [key] = useState(() => crypto.randomUUID());
-  const [form, setForm] = useState({ workspace: "", title: "", instructions: "", criteria: "", agent: "", autonomy: "", notification: "" });
+  const [form, setForm] = useState({ workspace: "", title: "", instructions: "", criteria: "", agent: "", autonomy: "", notification: "", reviewer: "", start: "now", after: "", at: "09:00" });
+  const [days, setDays] = useState([0, 1, 2, 3, 4]);
   const set = (k: keyof typeof form) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
   const ws = workspaces?.find((w) => String(w.id) === form.workspace) ?? workspaces?.[0];
+  const earlier = tasks.filter((t) => t.goal.workspace_id === ws?.id);
   const submit = async () => {
-    const task = await api<Task>("POST", "/goals", {
+    const goal = {
       workspace_id: ws!.id, title: form.title, instructions: form.instructions,
       acceptance_criteria: form.criteria.split("\n").map((s) => s.trim()).filter(Boolean),
       agent: form.agent || null, autonomy: form.autonomy || null, notification: form.notification || null,
-    }, { "Idempotency-Key": key });
-    onCreated(task);
+      reviewer: form.reviewer || null, depends_on: form.start === "after" ? Number(form.after || earlier[0]?.id) : null,
+    };
+    if (form.start === "repeat") {
+      await api("POST", "/schedules", { goal, days, at: form.at });
+      return onCreated();
+    }
+    onCreated(await api<Task>("POST", "/goals", goal, { "Idempotency-Key": key }));
   };
   return (
     <Dialog title="New task" onClose={onClose}>
@@ -76,8 +95,13 @@ function NewTask({ onClose, onCreated }: { onClose: () => void; onCreated: (t: T
             <Field label="Agent"><Pick value={form.agent} onChange={set("agent")} options={{ "": `Default (${ws?.preferred_agent ?? ""})`, claude: "Claude Code", codex: "Codex" }} /></Field>
             <Field label="Autonomy"><Pick value={form.autonomy} onChange={set("autonomy")} options={{ "": "Workspace default", ...AUTONOMY }} /></Field>
             <Field label="Tell me by"><Pick value={form.notification} onChange={set("notification")} options={{ "": "Workspace default", ...NOTIFY }} /></Field>
+            <Field label="Reviewed by"><Pick value={form.reviewer} onChange={set("reviewer")} options={{ "": "No review", claude: "Claude Code", codex: "Codex" }} /></Field>
+            <Field label="Start"><Pick value={form.start} onChange={set("start")} options={{ now: "Now", ...(earlier.length && { after: "After another task" }), repeat: "On a schedule" }} /></Field>
+            {form.start === "after" && <Field label="After"><Pick value={form.after} onChange={set("after")} options={Object.fromEntries(earlier.map((t) => [t.id, `${t.id}: ${t.goal.title}`]))} /></Field>}
+            {form.start === "repeat" && <Field label="At"><input type="time" className="field" value={form.at} onChange={(e) => set("at")(e.target.value)} /></Field>}
           </div>
-          <Act kind="btn-main" disabled={!ws || !form.title.trim() || !form.instructions.trim()} run={submit}>Start task</Act>
+          {form.start === "repeat" && <div className="flex gap-1" role="group" aria-label="Days">{DAYS.map((d, i) => <button key={d} type="button" className={`btn ${days.includes(i) ? "btn-main" : ""}`} aria-pressed={days.includes(i)} onClick={() => setDays(days.includes(i) ? days.filter((x) => x !== i) : [...days, i].sort())}>{d}</button>)}</div>}
+          <Act kind="btn-main" disabled={!ws || !form.title.trim() || !form.instructions.trim() || (form.start === "repeat" && !days.length)} run={submit}>{form.start === "repeat" ? "Save schedule" : "Create task"}</Act>
         </div>
       )}
     </Dialog>
@@ -137,11 +161,19 @@ function Detail({ id, go }: { id: number; go: Go }) {
         <div className="flex flex-wrap items-baseline justify-between gap-3"><h1>{task.goal.title}</h1><StateTag state={task.state} /></div>
         <p className="text-sm text-dim">Task {task.id}, <span className="capitalize">{task.agent}</span>{task.started_at && `, ran ${taskDuration(task)}`}{task.attempt > 0 && `, retry ${task.attempt} of ${task.max_retries}`}{task.branch && <>, branch <span className="text-ink select-all">{task.branch}</span></>}</p>
         <StageLine state={task.state} />
+        {task.state === "queued" && task.depends_on && <p className="text-sm text-dim">Starts after task {task.depends_on} completes.</p>}
+        {task.state === "queued" && task.not_before && <p className="text-sm text-dim">Starts {when(task.not_before)}.</p>}
+        {task.pull_request && <p className="text-sm">Pull request: <span className="select-all">{task.pull_request}</span></p>}
         {task.state_reason && !waiting.length && <p>{task.state_reason}</p>}
         <div className="flex flex-wrap gap-2">
           {!finished && task.state !== "paused" && <Act run={act("pause")}>Pause</Act>}
           {(task.state === "paused" || (finished && task.state !== "completed")) && <Act run={act("resume")}>{task.state === "paused" || task.state === "interrupted" ? "Resume" : "Retry"}</Act>}
           {task.state === "queued" && <Act run={act("priority", { priority: Math.min(100, task.priority + 10) })}>Move up</Act>}
+          {finished && task.worktree && !!task.report?.files.length && <>
+            {!task.pull_request && <Act confirm="Push and open it?" run={act("publish", { pull_request: true })}>Create pull request</Act>}
+            <Act confirm="Push the branch?" run={act("publish", {})}>Push branch</Act>
+          </>}
+          {finished && task.worktree && <Act kind="btn-bad" confirm="Delete all its changes?" run={act("discard")}>Discard work</Act>}
           {!finished && <Act kind="btn-bad" confirm="Cancel this task?" run={act("cancel")}>Cancel</Act>}
         </div>
       </header>

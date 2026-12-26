@@ -1,11 +1,25 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from backend.config import Settings
 from backend.database.models import Goal, IdempotencyKey, Task, TaskState, Workspace
 from backend.orchestration.store import Store
+
+
+def next_run(days: list[int], at: str, zone: str, after: datetime | None = None) -> datetime:
+    """The next time a schedule is due. Days count from Monday as 0."""
+    local = (after or datetime.now(UTC)).astimezone(ZoneInfo(zone))
+    for ahead in range(8):
+        day = local.date() + timedelta(days=ahead)
+        due = datetime.combine(day, time.fromisoformat(at), ZoneInfo(zone))
+        if day.weekday() in days and due > local:
+            return due
+    raise ValueError("Choose at least one day.")
 
 
 class UnknownWorkspace(LookupError):
@@ -35,6 +49,10 @@ def create_goal(
             )
             db.add(goal)
             db.flush()
+            if data.get("depends_on"):
+                first = db.get(Task, data["depends_on"])
+                if not first or db.get_one(Goal, first.goal_id).workspace_id != ws.id:
+                    raise ValueError("A task can only wait for an existing task in the same workspace.")
             agent = data.get("agent") or ws.preferred_agent
             task = Task(
                 goal_id=goal.id,
@@ -45,6 +63,8 @@ def create_goal(
                 priority=data.get("priority", 0),
                 max_runtime_s=data.get("max_runtime_s") or settings.default_max_runtime_s,
                 max_retries=data.get("max_retries", 2),
+                depends_on=data.get("depends_on"),
+                reviewer=data.get("reviewer"),
                 not_before=data.get("not_before"),
                 state=TaskState.RECEIVED,
             )

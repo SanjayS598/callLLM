@@ -39,6 +39,14 @@ export function when(iso: string, now = new Date()): string {
   return date.toDateString() === now.toDateString() ? time : `${date.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
 }
 
+export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+export function dayNames(days: number[]): string {
+  if (days.length === 7) return "Every day";
+  if (days.join() === "0,1,2,3,4") return "Weekdays";
+  return days.map((d) => DAYS[d]).join(", ");
+}
+
 /** The stages a task has really reached. There is no percentage, because none is known. */
 export function stages(state: TaskState): { name: string; status: "done" | "now" | "ahead" }[] {
   const names = ["Queued", "Preparing", "Working", "Verifying", "Done"];

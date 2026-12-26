@@ -14,9 +14,18 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
-from backend.database.models import Approval, Goal, Task, TaskEvent, TaskState, VerificationResult, Workspace
+from backend.database.models import (
+    Approval,
+    Goal,
+    Schedule,
+    Task,
+    TaskEvent,
+    TaskState,
+    VerificationResult,
+    Workspace,
+)
 from backend.monitoring.resources import snapshot
-from backend.orchestration.goals import create_goal
+from backend.orchestration.goals import create_goal, next_run
 from backend.orchestration.states import FINISHED
 from backend.services import Services
 
@@ -53,10 +62,21 @@ class CreateArgs(WorkspaceArgs):
     notify: Literal["call", "sms", "both", "none"] | None = Field(
         None, description="Only if the user chose one."
     )
+    reviewer: Literal["claude", "codex"] | None = Field(
+        None, description="An agent to review the work, only if asked."
+    )
+    after_task_id: int | None = Field(None, description="Start only once this task completes, only if asked.")
 
 
 class ScheduleArgs(CreateArgs):
     start_at: datetime = Field(description="Local date and time to start, in ISO 8601.")
+
+
+class RepeatArgs(CreateArgs):
+    days: list[Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]] = Field(
+        min_length=1
+    )
+    at: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$", description="Local 24-hour time, HH:MM.")
 
 
 class UpdateArgs(TaskArgs):
@@ -95,6 +115,8 @@ class ToolBox:
             "get_task_status": Tool("Get a task's current state.", TaskArgs, self.task_status),
             "create_goal": Tool("Start a new coding task. Confirm the project first if it is unclear.", CreateArgs, self.create),
             "schedule_task": Tool("Create a coding task that starts later.", ScheduleArgs, self.create),
+            "repeat_task": Tool("Create a coding task that repeats on chosen weekdays.", RepeatArgs, self.repeat),
+            "create_pull_request": Tool("Push a finished task and open a pull request, only when asked.", TaskArgs, self.pull_request),
             "update_goal": Tool("Give more instructions to an existing task.", UpdateArgs, self.update),
             "switch_agent": Tool("Hand a stopped task to the other coding agent.", SwitchArgs, self.switch),
             "pause_task": Tool("Pause a task.", TaskArgs, self.pause),
@@ -238,8 +260,8 @@ class ToolBox:
 
     def create(self, args: CreateArgs, key: str) -> dict:
         ws = self.resolve_workspace(args.workspace)
-        data = args.model_dump(include={"title", "instructions", "acceptance_criteria", "agent"})
-        data |= {"workspace_id": ws.id, "notification": args.notify}
+        data = args.model_dump(include={"title", "instructions", "acceptance_criteria", "agent", "reviewer"})
+        data |= {"workspace_id": ws.id, "notification": args.notify, "depends_on": args.after_task_id}
         if isinstance(args, ScheduleArgs):
             zone = ZoneInfo(self.s.config.timezone)
             start = args.start_at if args.start_at.tzinfo else args.start_at.replace(tzinfo=zone)
@@ -254,6 +276,31 @@ class ToolBox:
             **self._brief(task),
             "result": note if created else "already created",
             "verifies": bool(ws.test_commands or ws.build_commands or ws.lint_commands),
+        }
+
+    def repeat(self, args: RepeatArgs) -> dict:
+        ws = self.resolve_workspace(args.workspace)
+        names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+        days = sorted({names.index(d) for d in args.days})
+        goal = args.model_dump(include={"title", "instructions", "acceptance_criteria", "agent", "reviewer"})
+        goal |= {"workspace_id": ws.id, "notification": args.notify}
+        with self._store.tx() as db:
+            row = Schedule(
+                goal=goal, days=days, at=args.at, next_run_at=next_run(days, args.at, self.s.config.timezone)
+            )
+            db.add(row)
+        return {"result": "scheduled", "project": ws.name, "next_run": row.next_run_at.isoformat()}
+
+    async def pull_request(self, args: TaskArgs) -> dict:
+        task = self._task(args)
+        if self.channel != "voice" or task.goal.workspace.autonomy != "extended":
+            raise ToolError(
+                "Publishing is done in the desktop app, or by phone for projects set to Extended autonomy."
+            )
+        return {
+            "task_id": task.id,
+            "result": "Opened a pull request.",
+            "url": await self.s.engine.publish(task.id, True),
         }
 
     def update(self, args: UpdateArgs) -> dict:

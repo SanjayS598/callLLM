@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import or_, select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import aliased, joinedload
 
 from backend.agents.base import AgentAdapter, AgentEvent, ApprovalRequest, Decision, TurnResult, TurnSpec
 from backend.approvals.policy import channel_may_decide
@@ -16,6 +16,7 @@ from backend.config import Settings
 from backend.database.models import (
     Approval,
     Goal,
+    Schedule,
     Task,
     TaskEvent,
     TaskState,
@@ -25,7 +26,14 @@ from backend.database.models import (
 )
 from backend.git import repo
 from backend.monitoring.resources import shortage
-from backend.orchestration.prompts import RESUME_PROMPT, fix_prompt, goal_prompt
+from backend.orchestration.goals import create_goal, next_run
+from backend.orchestration.prompts import (
+    RESUME_PROMPT,
+    fix_prompt,
+    goal_prompt,
+    review_fix_prompt,
+    review_prompt,
+)
 from backend.orchestration.states import ACTIVE, FINISHED, InvalidTransition
 from backend.orchestration.store import Store
 from backend.security.process import run_command
@@ -184,6 +192,7 @@ class Engine:
     async def _loop(self) -> None:
         while True:
             try:
+                self._run_schedules()
                 self._dispatch()
             except Exception:
                 log.exception("Scheduling failed")
@@ -199,11 +208,15 @@ class Engine:
         if self.waiting_reason or len(self.runs) >= limit:
             return
         s = self.settings
+        self._settle_dependents()
+        first = aliased(Task)
         with self.store.sessions() as db:
             queued = db.execute(
                 select(Task.id, Workspace.id, Workspace.is_git, Task.autonomy)
                 .join(Goal, Task.goal_id == Goal.id)
                 .join(Workspace, Goal.workspace_id == Workspace.id)
+                .outerjoin(first, Task.depends_on == first.id)
+                .where(or_(Task.depends_on.is_(None), first.state == S.COMPLETED))
                 .where(Task.state == S.QUEUED, or_(Task.not_before.is_(None), Task.not_before <= now()))
                 .order_by(Task.priority.desc(), Task.id)
             ).all()
@@ -219,6 +232,32 @@ class Engine:
                 continue
             run = self.runs[task_id] = Run(workspace_id, exclusive)
             run.job = asyncio.create_task(self._supervise(task_id, run))
+
+    def _settle_dependents(self) -> None:
+        """Stop waiting for a task that ended without completing, and tell the user."""
+        first = aliased(Task)
+        ended = [S.PARTIALLY_COMPLETED, S.FAILED, S.BLOCKED, S.CANCELED]
+        with self.store.tx() as db:
+            query = select(Task).join(first, Task.depends_on == first.id)
+            for task in db.scalars(query.where(Task.state == S.QUEUED, first.state.in_(ended))):
+                why = (
+                    f"Task {task.depends_on}, which this waits for, did not complete. Retry this once it has."
+                )
+                self.store.transition(db, task, S.BLOCKED, why)
+
+    def _run_schedules(self) -> None:
+        with self.store.sessions() as db:
+            due = db.scalars(select(Schedule).where(Schedule.next_run_at <= now())).all()
+        for row in due:
+            # The key makes this safe to repeat if the server stops between the two steps.
+            key = f"schedule:{row.id}:{row.next_run_at.isoformat()}"
+            try:
+                create_goal(self.store, self.settings, row.goal, "schedule", key)
+            except LookupError as exc:
+                log.warning("Schedule %s was skipped: %s", row.id, exc)
+            zone = self.store.get_setting("runtime", {}).get("timezone", "America/New_York")
+            with self.store.tx() as db:
+                db.get_one(Schedule, row.id).next_run_at = next_run(row.days, row.at, zone)
 
     async def _supervise(self, task_id: int, run: Run) -> None:
         state, reason = S.FAILED, "Internal error."
@@ -298,7 +337,26 @@ class Engine:
                     prompt = extra
                     continue
                 if not failures:
-                    return await self._finish(task, cwd, bool(checks))
+                    review = await self._review(task_id, run, task, cwd, deadline)
+                    if review is None:
+                        return await self._finish(task, cwd, bool(checks))
+                    attempt = self._load(task_id).attempt
+                    if attempt >= task.max_retries:
+                        await self._commit(task, cwd)
+                        return (
+                            S.PARTIALLY_COMPLETED,
+                            f"{task.reviewer} still wants changes. See its review in the activity.",
+                        )
+                    with self.store.tx() as db:
+                        db.get_one(Task, task_id).attempt = attempt + 1
+                        self.store.add_event(
+                            db,
+                            task_id,
+                            "retry",
+                            f"Addressing the review, retry {attempt + 1} of {task.max_retries}",
+                        )
+                    prompt = review_fix_prompt(review)
+                    continue
                 iterates = task.autonomy in ("autonomous", "extended")
                 attempt = self._load(task_id).attempt
                 if not iterates or attempt >= task.max_retries:
@@ -331,7 +389,13 @@ class Engine:
             return Path(task.worktree)
         target = self.settings.worktrees_dir.resolve() / str(ws.id) / f"task-{task.id}"
         branch = repo.branch_name(task.id, task.goal.title)
-        base_sha = await repo.add_worktree(source, target, branch, ws.default_branch or "HEAD")
+        base = ws.default_branch or "HEAD"
+        if task.depends_on and (first := self._load(task.depends_on)).worktree:
+            # Build on the earlier task's work, committing it to its own branch if it was not yet.
+            if await repo.commit_all(Path(first.worktree), f"{first.goal.title}\n\nCallLLM task {first.id}"):
+                self.store.event(first.id, "git", f"Committed for task {task.id}, which builds on it")
+            base = first.branch
+        base_sha = await repo.add_worktree(source, target, branch, base)
         with self.store.tx() as db:
             row = db.get_one(Task, task.id)
             row.worktree, row.branch, row.base_sha = str(target), branch, base_sha
@@ -416,6 +480,89 @@ class Engine:
                     )
                 results.append(row)
         return results
+
+    async def _review(self, task_id: int, run: Run, task: Task, cwd: Path, deadline) -> str | None:
+        """Have the other agent review the diff. Returns its feedback, or None when there is nothing to fix."""
+        adapter = self.adapters.get(task.reviewer or "")
+        if not adapter or not task.base_sha:
+            return None
+        diff = await repo.diff(cwd, task.base_sha)
+        if not diff.strip():
+            return None
+        self.store.event(task_id, "review", f"{task.reviewer} is reviewing the changes")
+
+        def on_event(event: AgentEvent) -> None:
+            if event.kind in ("tool", "error"):
+                self.store.event(task_id, "review", f"{task.reviewer}: {event.summary}")
+
+        async def deny(_: ApprovalRequest) -> Decision:
+            return Decision(False, "Reviews are read-only.")
+
+        result = await adapter.run_turn(
+            TurnSpec(review_prompt(task.goal, diff), cwd, "read_only"), on_event, deny
+        )
+        if not result.ok:
+            # The work itself is verified, so a failed review is reported rather than discarding it.
+            self.store.event(
+                task_id, "error", f"The review by {task.reviewer} did not finish: {result.error}"
+            )
+            return None
+        self.store.event(task_id, "review", result.final_text, {"reviewer": task.reviewer})
+        verdict = result.final_text.strip().splitlines()[-1:] or [""]
+        return result.final_text if "VERDICT: CHANGES" in verdict[0].upper() else None
+
+    # Publishing, always at the user's request
+
+    async def publish(self, task_id: int, pull_request: bool) -> str:
+        """Push the task's branch, and open a pull request if asked. Returns its address, or the branch."""
+        task = self._load(task_id)
+        if (
+            task_id in self.runs
+            or TaskState(task.state) not in FINISHED
+            or not task.worktree
+            or not task.branch
+        ):
+            raise InvalidTransition("Only finished work on a task branch can be published.")
+        tree, title = Path(task.worktree), task.goal.title
+        await repo.commit_all(tree, f"{title}\n\nCallLLM task {task.id} ({task.agent})")
+        if not await repo.changed_files(tree, task.base_sha):
+            raise InvalidTransition("There are no changes to publish.")
+        await repo.git(tree, "push", "-u", "origin", f"refs/heads/{task.branch}", timeout=180)
+        self.store.event(task_id, "git", f"Pushed {task.branch}")
+        if not pull_request:
+            return task.branch
+        if task.pull_request:
+            return task.pull_request
+        report = task.report or {}
+        checks = "\n".join(
+            f"- {'Passed' if c['passed'] else 'Failed'}: `{c['command']}`"
+            for c in report.get("verification", [])
+        )
+        body = f"{report.get('agent_summary', '')}\n\n## Checks\n{checks or 'None were run.'}\n\nMade by {task.agent} through CallLLM, task {task.id}."
+        argv = ["gh", "pr", "create", "--head", task.branch, "--title", title, "--body", redact(body)]
+        if base := task.goal.workspace.default_branch:
+            argv += ["--base", base]
+        result = await run_command(argv, tree, 90)
+        if not result.ok:
+            raise repo.GitError(
+                f"The branch was pushed, but no pull request was opened: {result.output.strip()[-300:]}"
+            )
+        url = result.output.strip().splitlines()[-1]
+        with self.store.tx() as db:
+            db.get_one(Task, task_id).pull_request = url
+            self.store.add_event(db, task_id, "git", f"Opened {url}")
+        return url
+
+    async def discard(self, task_id: int) -> None:
+        """Delete a finished task's worktree and branch."""
+        task = self._load(task_id)
+        if task_id in self.runs or TaskState(task.state) not in FINISHED | {S.PAUSED} or not task.worktree:
+            raise InvalidTransition("There is no finished work to discard.")
+        await repo.remove_worktree(Path(task.goal.workspace.path), Path(task.worktree), task.branch)
+        with self.store.tx() as db:
+            row = db.get_one(Task, task_id)
+            row.worktree = row.branch = row.base_sha = row.session_id = None
+            self.store.add_event(db, task_id, "git", f"Discarded {task.branch} and its changes")
 
     async def _finish(self, task: Task, cwd: Path, verified: bool) -> tuple[TaskState, str]:
         if task.base_sha and not await repo.changed_files(cwd, task.base_sha):

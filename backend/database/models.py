@@ -106,6 +106,9 @@ class Task(Base):
     attempt: Mapped[int] = mapped_column(default=0)
     session_id: Mapped[str | None] = mapped_column(String(100))
     not_before: Mapped[datetime | None]
+    depends_on: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"))
+    reviewer: Mapped[str | None] = mapped_column(String(20))
+    pull_request: Mapped[str | None] = mapped_column(Text)
     pending_instructions: Mapped[list[Any]] = mapped_column(default=list)
     branch: Mapped[str | None] = mapped_column(String(200))
     worktree: Mapped[str | None] = mapped_column(Text)
@@ -157,6 +160,18 @@ class VerificationResult(Base):
     passed: Mapped[bool]
     duration_s: Mapped[float]
     output: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class Schedule(Base):
+    """A goal that starts again on chosen weekdays at a local time."""
+
+    __tablename__ = "schedules"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    goal: Mapped[dict[str, Any]]
+    days: Mapped[list[Any]]
+    at: Mapped[str] = mapped_column(String(5))
+    next_run_at: Mapped[datetime] = mapped_column(index=True)
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 

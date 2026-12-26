@@ -87,6 +87,8 @@ class GoalCreate(In):
     model: str | None = Field(None, max_length=100, pattern=r"^[^-\s][^\s]*$")
     autonomy: AutonomyLevel | None = None
     notification: Notify | None = None
+    reviewer: AgentName | None = None
+    depends_on: int | None = None
     priority: int = Field(0, ge=-100, le=100)
     max_runtime_s: int | None = Field(None, ge=60, le=24 * 3600)
     max_retries: int = Field(2, ge=0, le=10)
@@ -116,6 +118,10 @@ class TaskOut(Out):
     max_retries: int
     attempt: int
     session_id: str | None
+    reviewer: str | None
+    depends_on: int | None
+    not_before: datetime | None
+    pull_request: str | None
     branch: str | None
     worktree: str | None
     report: dict | None
@@ -149,6 +155,24 @@ class VerificationOut(Out):
     passed: bool
     duration_s: float
     output: str
+
+
+class ScheduleIn(In):
+    goal: GoalCreate
+    days: list[Annotated[int, Field(ge=0, le=6)]] = Field(min_length=1, max_length=7)
+    at: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+class ScheduleOut(Out):
+    id: int
+    goal: dict
+    days: list[int]
+    at: str
+    next_run_at: datetime
+
+
+class PublishIn(In):
+    pull_request: bool = False
 
 
 class DecisionIn(In):

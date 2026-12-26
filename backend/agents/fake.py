@@ -23,6 +23,15 @@ class FakeAdapter(AgentAdapter):
     async def run_turn(self, spec, on_event, on_approval) -> TurnResult:
         session = spec.session_id or "fake-session"
         on_event(AgentEvent("session", "[FAKE] session started", {"session_id": session}))
+        if "VERDICT: APPROVE or VERDICT: CHANGES" in spec.prompt:
+            verdict = "CHANGES" if "+needs-review" in spec.prompt else "APPROVE"
+            return TurnResult(True, f"[FAKE] review\nVERDICT: {verdict}", session)
+        if (
+            spec.prompt.startswith("An independent reviewer")
+            and "stubborn" not in (spec.cwd / "a.txt").read_text()
+        ):
+            (spec.cwd / "a.txt").write_text("reviewed\n")
+            return TurnResult(True, "[FAKE] addressed the review", session)
         for line in spec.prompt.splitlines():
             verb, _, rest = line.strip().partition(" ")
             if verb == "write" and spec.autonomy != "read_only":
