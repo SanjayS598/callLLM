@@ -105,6 +105,7 @@ class Task(Base):
     max_retries: Mapped[int] = mapped_column(default=2)
     attempt: Mapped[int] = mapped_column(default=0)
     session_id: Mapped[str | None] = mapped_column(String(100))
+    not_before: Mapped[datetime | None]
     pending_instructions: Mapped[list[Any]] = mapped_column(default=list)
     branch: Mapped[str | None] = mapped_column(String(200))
     worktree: Mapped[str | None] = mapped_column(Text)
@@ -178,4 +179,69 @@ class AuditEvent(Base):
     actor: Mapped[str] = mapped_column(String(50))
     action: Mapped[str] = mapped_column(String(100))
     detail: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    created_at: Mapped[datetime] = mapped_column(default=now, index=True)
+
+
+class Conversation(Base):
+    """What one phone number has recently been discussing, shared by calls and SMS."""
+
+    __tablename__ = "conversations"
+    number: Mapped[str] = mapped_column(String(20), primary_key=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"))
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
+class Message(Base):
+    __tablename__ = "messages"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    direction: Mapped[str] = mapped_column(String(10))
+    number: Mapped[str] = mapped_column(String(20), index=True)
+    body: Mapped[str] = mapped_column(Text)
+    provider_sid: Mapped[str | None] = mapped_column(String(64), unique=True)
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"))
+    simulated: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class Call(Base):
+    __tablename__ = "calls"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    direction: Mapped[str] = mapped_column(String(10))
+    number: Mapped[str] = mapped_column(String(20))
+    provider_sid: Mapped[str | None] = mapped_column(String(64), unique=True)
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"))
+    notification_id: Mapped[int | None] = mapped_column(ForeignKey("notifications.id"))
+    ticket_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    authenticated: Mapped[bool] = mapped_column(default=False)
+    transcript: Mapped[list[Any]] = mapped_column(default=list)
+    simulated: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    ended_at: Mapped[datetime | None]
+
+
+class Notification(Base):
+    """Outbox row, written in the same transaction as the state change it reports."""
+
+    __tablename__ = "notifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"), index=True)
+    task_state: Mapped[str] = mapped_column(String(30))
+    preference: Mapped[str] = mapped_column(String(20))
+    channel: Mapped[str] = mapped_column(String(10))
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    body: Mapped[str] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(default=now)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class UsageRecord(Base):
+    __tablename__ = "usage_records"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), index=True)
+    detail: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    estimated_usd: Mapped[float]
     created_at: Mapped[datetime] = mapped_column(default=now, index=True)

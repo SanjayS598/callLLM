@@ -27,22 +27,32 @@ from backend.agents.claude import ClaudeAdapter
 from backend.agents.codex import CodexAdapter
 from backend.agents.fake import FakeAdapter
 from backend.api import schemas as s
+from backend.api.communication import communication_routes
 from backend.config import Settings
 from backend.database.models import Approval, Goal, Task, TaskEvent, TaskState, VerificationResult, Workspace
 from backend.database.session import open_database
 from backend.git import repo
 from backend.monitoring.resources import snapshot
+from backend.notifications.notifier import Notifier
 from backend.orchestration.engine import Engine, NotPermitted
 from backend.orchestration.goals import UnknownWorkspace, create_goal
 from backend.orchestration.states import InvalidTransition
 from backend.orchestration.store import EventBus, Store, event_json
+from backend.runtime import Secrets
 from backend.security.auth import load_or_create_token, token_matches
+from backend.security.pin import PinGuard
+from backend.services import Services
+from backend.telephony.providers import DeliveryError, FakeTelephony, TelephonyProvider, TwilioTelephony
 from backend.workspaces.paths import PathNotAllowed, resolve_directory
 
 VIA = "dashboard"
 
 
-def create_app(settings: Settings | None = None, adapters: dict[str, AgentAdapter] | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    adapters: dict[str, AgentAdapter] | None = None,
+    telephony: TelephonyProvider | None = None,
+) -> FastAPI:
     settings = settings or Settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = load_or_create_token(settings.token_path)
@@ -52,15 +62,25 @@ def create_app(settings: Settings | None = None, adapters: dict[str, AgentAdapte
         if settings.dev_mode:
             adapters["fake"] = FakeAdapter()
     engine = Engine(store, settings, adapters)
+    secrets = Secrets(settings.secrets_path)
+    telephony = telephony or (FakeTelephony() if settings.dev_mode else TwilioTelephony(secrets))
+    services = Services(settings, store, engine, secrets, PinGuard(store), telephony)
+    notifier = Notifier(services)
+    comms = communication_routes(services, notifier, load_or_create_token(settings.internal_token_path))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         await engine.start()
+        await notifier.start()
+        await comms.start()
         yield
+        await comms.stop()
+        await notifier.stop()
         await engine.stop()
 
     app = FastAPI(title="CallLLM", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.engine, app.state.store = engine, store
+    app.state.services, app.state.notifier, app.state.comms = services, notifier, comms
 
     async def authorize(authorization: str = Header("")) -> None:
         scheme, _, given = authorization.partition(" ")
@@ -76,7 +96,7 @@ def create_app(settings: Settings | None = None, adapters: dict[str, AgentAdapte
     async def missing(_: Request, exc: Exception) -> JSONResponse:
         return JSONResponse({"detail": "Not found."}, 404)
 
-    for kind, status in ((InvalidTransition, 409), (NotPermitted, 403), (PathNotAllowed, 422), (UnknownWorkspace, 404), (repo.GitError, 409)):  # fmt: skip
+    for kind, status in ((InvalidTransition, 409), (NotPermitted, 403), (PathNotAllowed, 422), (UnknownWorkspace, 404), (repo.GitError, 409), (DeliveryError, 502)):  # fmt: skip
         app.add_exception_handler(kind, handler(status))
     app.add_exception_handler(NoResultFound, missing)
 
@@ -305,7 +325,9 @@ def create_app(settings: Settings | None = None, adapters: dict[str, AgentAdapte
         engine.wake()
         return body
 
+    api.include_router(comms.management)
     app.include_router(api)
+    app.include_router(comms.internal)
 
     @app.websocket("/api/stream")
     async def stream(ws: WebSocket):

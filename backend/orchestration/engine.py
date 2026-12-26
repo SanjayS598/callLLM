@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import joinedload
 
 from backend.agents.base import AgentAdapter, AgentEvent, ApprovalRequest, Decision, TurnResult, TurnSpec
@@ -121,6 +121,20 @@ class Engine:
                 task.pending_instructions = [*task.pending_instructions, instruction]
         self.wake()
 
+    def switch_agent(self, task_id: int, agent: str) -> None:
+        """Hand a stopped task to another agent, which continues in the same worktree."""
+        if agent not in self.adapters:
+            raise ValueError(f"The {agent} agent is not available on this server.")
+        with self.store.tx() as db:
+            task = db.get_one(Task, task_id)
+            if task_id in self.runs:
+                raise InvalidTransition(f"Task {task_id} is running. Pause it first, then switch agents.")
+            task.agent, task.model, task.session_id = agent, None, None
+            self.store.add_event(db, task_id, "agent", f"Switched to {agent}")
+            if task.state != S.QUEUED:
+                self.store.transition(db, task, S.QUEUED, f"Switched to {agent} by the user.")
+        self.wake()
+
     def instruct(self, task_id: int, text: str) -> str:
         """Deliver now if finished, or after the current turn if running."""
         with self.store.tx() as db:
@@ -190,7 +204,7 @@ class Engine:
                 select(Task.id, Workspace.id, Workspace.is_git, Task.autonomy)
                 .join(Goal, Task.goal_id == Goal.id)
                 .join(Workspace, Goal.workspace_id == Workspace.id)
-                .where(Task.state == S.QUEUED)
+                .where(Task.state == S.QUEUED, or_(Task.not_before.is_(None), Task.not_before <= now()))
                 .order_by(Task.priority.desc(), Task.id)
             ).all()
         for task_id, workspace_id, is_git, autonomy in queued:
@@ -256,6 +270,8 @@ class Engine:
             cwd = await self._prepare(task)
             task = self._load(task_id)
             prompt = RESUME_PROMPT if task.session_id else goal_prompt(task.goal, task)
+            if task.worktree and not task.session_id:
+                prompt += "\n\nEarlier work on this goal may already be in this directory. Review it before continuing."
             if extra := self._take_instructions(task_id):
                 prompt = extra if task.session_id else f"{prompt}\n\n## Further instructions\n{extra}"
 

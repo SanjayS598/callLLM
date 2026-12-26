@@ -45,6 +45,7 @@ def create_goal(
                 priority=data.get("priority", 0),
                 max_runtime_s=data.get("max_runtime_s") or settings.default_max_runtime_s,
                 max_retries=data.get("max_retries", 2),
+                not_before=data.get("not_before"),
                 state=TaskState.RECEIVED,
             )
             db.add(task)

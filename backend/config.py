@@ -24,6 +24,18 @@ class Settings(BaseSettings):
     verification_timeout_s: int = 20 * 60
     approval_ttl_s: int = 24 * 3600
 
+    # The public ingress is a separate process that relays to the private server.
+    ingress_port: int = 8788
+    internal_url: str = "http://127.0.0.1:8787"
+
+    @property
+    def internal_token_path(self) -> Path:
+        return self.data_dir / "internal_token"
+
+    @property
+    def secrets_path(self) -> Path:
+        return self.data_dir / "secrets.json"
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "callllm.db"

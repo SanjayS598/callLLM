@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.database.models import Approval, AppSetting, AuditEvent, Task, TaskEvent, TaskState, now
+from backend.notifications.outbox import enqueue
 from backend.orchestration.states import ALLOWED, FINISHED, InvalidTransition
 from backend.security.redact import redact, redact_data
 
@@ -92,6 +93,7 @@ class Store:
         self.add_event(
             db, task.id, "state", f"{source} -> {to}", {"from": source, "to": to, "reason": reason}
         )
+        enqueue(db, task)
 
     def move(self, task_id: int, to: TaskState, reason: str = "", edit: Callable[[Task], None] | None = None):
         with self.tx() as db:
